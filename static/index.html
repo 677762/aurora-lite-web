@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AURORA Lite · 智能巡检教学仿真</title>
+</head>
+<body>
+  <a href="#main">跳到主要内容</a>
+  <header>
+    <p>AURORA LITE</p>
+    <h1>二维智能巡检机器人</h1>
+    <p>Python BFS 路径规划 · 火情安全观察 · 二维场景取证</p>
+    <p id="previewNotice">当前为页面结构预览，地图显示与交互功能尚未接入。</p>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="card stage" aria-labelledby="mapTitle">
+      <div class="section-title">
+        <h2 id="mapTitle">巡检地图</h2>
+        <p id="mapHint">地图未接入；场景规格为 18 列 × 12 行。</p>
+      </div>
+      <fieldset class="fire-tools" disabled aria-describedby="mapHint">
+        <legend>地图操作</legend>
+        <button type="button" id="toolFire" aria-pressed="false">放置或清除火情</button>
+        <button type="button" id="toolWall" aria-pressed="false">添加或移除障碍</button>
+        <button type="button" id="randomFire" class="danger">随机火情</button>
+      </fieldset>
+      <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
+      <canvas id="map" width="720" height="480" aria-label="18 列 12 行二维巡检地图" aria-describedby="mapHint mapDescription">
+        巡检地图使用 Canvas 显示。当前地图尚未接入；设备、日志和状态区域将在接入后提供文字信息。
+      </canvas>
+      <p id="mapDescription" class="hint">地图用于展示机器人、设备、墙、障碍、火情与规划路径。火点始终禁行，人工确认火情不会清除火点。</p>
+    </section>
+
+    <aside class="side" aria-label="巡检控制与记录">
+      <section class="card" aria-labelledby="controlsTitle">
+        <div class="section-title">
+          <h2 id="controlsTitle">机器人控制台</h2>
+          <p>运行状态：<strong id="mode">未接入</strong></p>
+        </div>
+        <p id="notice" role="status" aria-live="polite">尚未连接后端，控制功能未接入。</p>
+        <fieldset disabled aria-describedby="notice">
+          <legend>自动巡检</legend>
+          <div class="row">
+            <button type="button" id="start" class="primary">开始自动巡检</button>
+            <button type="button" id="pause">暂停巡检</button>
+            <button type="button" id="reset">重置场景</button>
+          </div>
+        </fieldset>
+        <fieldset disabled aria-describedby="manualHint notice">
+          <legend>手动驾驶</legend>
+          <div class="direction">
+            <button type="button" data-dir="up" class="up" aria-label="机器人向上移动">↑</button>
+            <button type="button" data-dir="left" aria-label="机器人向左移动">←</button>
+            <button type="button" data-dir="down" aria-label="机器人向下移动">↓</button>
+            <button type="button" data-dir="right" aria-label="机器人向右移动">→</button>
+          </div>
+        </fieldset>
+        <p id="manualHint" class="hint">手动驾驶前须暂停巡检；机器人不能进入墙、障碍或任何仍存在的火点。</p>
+        <dl class="stats">
+          <div><dt>移动步数</dt><dd id="steps">未接入</dd></div>
+          <div><dt>已巡检设备</dt><dd id="checked">未接入</dd></div>
+          <div><dt>火情数量</dt><dd id="fireCount">未接入</dd></div>
+          <div><dt>下一任务</dt><dd id="target">未接入</dd></div>
+        </dl>
+      </section>
+
+      <section class="card" aria-labelledby="devicesTitle">
+        <h2 id="devicesTitle">设备状态</h2>
+        <div id="devices" class="devices">
+          <p class="empty">设备状态未接入。</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="photosTitle">
+        <h2 id="photosTitle">现场取证照片</h2>
+        <p class="hint">接入后，根据后端观察事件生成二维仿真地图 PNG。观察事件、图片生成与人工确认分别记录。</p>
+        <div id="photos" class="photos">
+          <p class="empty">照片功能未接入。</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="logsTitle">
+        <h2 id="logsTitle">巡检日志</h2>
+        <ul id="logs"><li class="empty">日志未接入。</li></ul>
+      </section>
+
+      <section class="card" id="speedControls" aria-labelledby="speedTitle">
+        <h2 id="speedTitle">巡检倍速</h2>
+        <p class="empty">倍速功能未接入。预留 0.5×、1×、2×、4× 四档。</p>
+      </section>
+
+      <section class="card" id="replayControls" aria-labelledby="replayTitle">
+        <h2 id="replayTitle">轨迹回放</h2>
+        <p class="empty">轨迹回放未接入。接入后仅在暂停或完成巡检时回放真实轨迹。</p>
+      </section>
+
+      <section class="card" id="metrics" aria-labelledby="metricsTitle">
+        <h2 id="metricsTitle">巡检指标</h2>
+        <p class="empty">指标未接入。接入后展示后端记录的步数、设备完成率、火点和重规划次数。</p>
+      </section>
+
+      <section class="card" id="incidents" aria-labelledby="incidentsTitle">
+        <h2 id="incidentsTitle">火情案件</h2>
+        <p class="empty">案件处置未接入。</p>
+        <p class="hint">生成 PNG 后才能上报拍照完成；人工确认与清除火点是不同操作。只有清除火点才解除该格的火情禁行。</p>
+      </section>
+    </aside>
+  </main>
+
+  <footer>
+    <p>课程教学仿真：机器人、火情与取证照片均为软件模拟，不连接真实机器人、摄像头或消防设备。</p>
+  </footer>
+</body>
+</html>
