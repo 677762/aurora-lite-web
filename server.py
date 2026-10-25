@@ -1,8 +1,10 @@
-"""AURORA Lite D1：Python 权威状态与只读 HTTP 基础服务。
+"""AURORA Lite：Python 权威状态、只读 HTTP 服务与 BFS 寻路。
 
-职责边界（D1）：
+职责边界（D1 + D2）：
 - `World` 保存合同第 3 节的完整初始状态，是所有后续阶段的唯一权威状态源。
-- `GET /api/state` 只读返回原始状态快照；不实现移动、BFS、巡检、火情、reset 等后续阶段能力。
+- D2 在 `World` 内提供 `is_walkable()` 与 `bfs()`：四邻等权、固定上右下左顺序；
+  寻路只读地图，不改变 path、logs、events 等任何状态。
+- `GET /api/state` 只读返回原始状态快照；移动、巡检、火情、reset 仍属后续阶段。
 - 所有方法（含 GET/HEAD）共用同一请求体校验：超过 65536 字节返回 413；合法长度的请求体
   在读走后再响应，保证同一连接上的后续请求不被残留字节污染。
 - 未知路径 404、已实现路径的不支持方法 405、非法请求体 400、意外错误 500；
@@ -14,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import RLock
 from urllib.parse import urlsplit
@@ -34,6 +37,30 @@ DEVICES = (
     {"id": "D3", "name": "设备3", "x": 3, "y": 9, "fault": False, "checked": False},
     {"id": "D4", "name": "设备4", "x": 14, "y": 9, "fault": False, "checked": False},
 )
+
+# 合同第 4 节：四邻等权，固定邻居顺序 上、右、下、左。
+DIRECTIONS = ((0, -1), (1, 0), (0, 1), (-1, 0))
+
+
+def _as_point(value) -> tuple[int, int] | None:
+    """接受含两个整数的 list/tuple；bool、浮点、数字字符串等一律视为非法。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    x, y = value
+    if type(x) is not int or type(y) is not int:
+        return None
+    return (x, y)
+
+
+def _reconstruct_route(previous, end) -> list[list[int]]:
+    """从 BFS 前驱表回溯出 起点→终点 的新坐标对数组。"""
+    route: list[list[int]] = []
+    current: tuple[int, int] | None = end
+    while current is not None:
+        route.append([current[0], current[1]])
+        current = previous[current]
+    route.reverse()
+    return route
 
 MAX_BODY_BYTES = 65536  # 合同第 2 节：超过 65536 字节的请求体返回 413
 DRAIN_LIMIT_BYTES = 1024 * 1024  # 413 前最多丢弃这么多字节，避免连接被 RST 打断
@@ -81,6 +108,59 @@ class World:
                 "logs": list(self.logs),
                 "events": [dict(event) for event in self.events],
             }
+
+    def is_walkable(self, x, y) -> bool:
+        """界内且非墙、动态障碍或任意现存火格；设备格可通行。非法类型返回 False。"""
+        if type(x) is not int or type(y) is not int:
+            return False
+        with self._lock:
+            return self._walkable_unlocked((x, y))
+
+    def bfs(self, start, goal) -> list[list[int]]:
+        """四邻等权最短路；返回含起点与终点的新坐标对数组，无路或非法输入返回 []。"""
+        start_point = _as_point(start)
+        goal_point = _as_point(goal)
+        if start_point is None or goal_point is None:
+            return []
+        # 整次搜索持有同一把锁，保证读取到一致的地图（RLock 允许嵌套读取）。
+        with self._lock:
+            blocked = self._blocked_cells_unlocked()
+            if not self._inside_unlocked(start_point) or not self._inside_unlocked(goal_point):
+                return []
+            if start_point in blocked or goal_point in blocked:
+                return []
+            if start_point == goal_point:
+                return [[start_point[0], start_point[1]]]
+            previous: dict[tuple[int, int], tuple[int, int] | None] = {start_point: None}
+            queue = deque([start_point])
+            while queue:
+                current = queue.popleft()
+                for dx, dy in DIRECTIONS:
+                    nxt = (current[0] + dx, current[1] + dy)
+                    if (not self._inside_unlocked(nxt)
+                            or nxt in blocked or nxt in previous):
+                        continue
+                    previous[nxt] = current
+                    if nxt == goal_point:
+                        return _reconstruct_route(previous, nxt)
+                    queue.append(nxt)
+            return []
+
+    def _inside_unlocked(self, point) -> bool:
+        x, y = point
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    def _blocked_cells_unlocked(self) -> set[tuple[int, int]]:
+        """墙、动态障碍与所有现存火格（含 observed=True）。调用方需持有锁。"""
+        blocked = {(cell[0], cell[1]) for cell in self.walls}
+        blocked.update((cell[0], cell[1]) for cell in self.obstacles)
+        blocked.update((fire["x"], fire["y"]) for fire in self.fires)
+        return blocked
+
+    def _walkable_unlocked(self, point) -> bool:
+        if not self._inside_unlocked(point):
+            return False
+        return point not in self._blocked_cells_unlocked()
 
 
 class AuroraServer(ThreadingHTTPServer):
