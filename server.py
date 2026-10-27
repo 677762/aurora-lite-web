@@ -287,7 +287,10 @@ class _AuroraHandler(BaseHTTPRequestHandler):
                         with_body=with_body, close=True)
             return True
         if not self._discard_body(length):
-            self.close_connection = True
+            # 请求体不完整：必须停止分发，不能把半截请求当成合法业务请求。
+            self._error(400, "请求体不完整，连接已关闭。",
+                        with_body=with_body, close=True)
+            return True
         return False
 
     # --- 方法分发 ---------------------------------------------------------
@@ -336,7 +339,17 @@ class _AuroraHandler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             self._server_error()
 
-    # CONNECT 仅返回 JSON 错误，不实现代理/隧道。
+    def __getattr__(self, name):
+        """未显式定义的 HTTP 方法（PROPFIND、BREW 等）统一走 JSON 405/404。
+
+        基类的 handle_one_request 在缺少 do_<METHOD> 时返回 HTML 501；这里让任意
+        do_* 查找回落到 _other_method，仍是共用请求体检查 → 405/404，绝不返回 HTML。
+        """
+        if name.startswith("do_"):
+            return self._other_method
+        raise AttributeError(name)
+
+    # 显式列出的方法仅为可读性；任何其他 do_* 方法由 __getattr__ 回落。
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = do_CONNECT = _other_method
 
 

@@ -125,6 +125,17 @@ class HttpApiTests(unittest.TestCase):
                 chunks.append(data)
         return b"".join(chunks)
 
+    def custom_request(self, method, path, body=None, headers=None, chunked=False):
+        """用 http.client 发送任意方法，返回状态、响应头与正文字节。"""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=body, headers=headers or {},
+                         encode_chunked=chunked)
+            response = conn.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            conn.close()
+
     def test_get_state_returns_raw_state_with_headers(self):
         status, headers, body = self.request("/api/state")
         self.assertEqual(status, 200)
@@ -344,6 +355,133 @@ class HttpApiTests(unittest.TestCase):
             self.assertEqual(set(payload), {"ok", "message"})
             self.assertFalse(payload["ok"])
             self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
+
+    # --- 截断请求体与未定义方法（HTTP 边界回归） --------------------------
+
+    def test_truncated_body_get_returns_400_without_state_read(self):
+        with mock.patch.object(self.world, "snapshot", wraps=self.world.snapshot) as snapshot:
+            raw = self.raw_request(
+                b"GET /api/state HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: 10\r\n"
+                b"Connection: close\r\n\r\n"
+                b"xx"
+            )
+        head, _, body = raw.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 400"), head)
+        self.assertIn(b"connection: close", head.lower())
+        self.assertIn(b"application/json", head.lower())
+        payload = json.loads(body)
+        self.assertEqual(set(payload), {"ok", "message"})
+        self.assertFalse(payload["ok"])
+        self.assertEqual(snapshot.call_count, 0)
+        self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
+
+    def test_truncated_body_head_returns_400_without_body(self):
+        get_raw = self.raw_request(
+            b"GET /api/state HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: 10\r\n"
+            b"Connection: close\r\n\r\n"
+            b"xx"
+        )
+        _, _, get_body = get_raw.partition(b"\r\n\r\n")
+
+        head_raw = self.raw_request(
+            b"HEAD /api/state HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: 10\r\n"
+            b"Connection: close\r\n\r\n"
+            b"xx"
+        )
+        head, _, body = head_raw.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 400"), head)
+        self.assertEqual(body, b"")
+        length = None
+        for line in head.split(b"\r\n")[1:]:
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":", 1)[1])
+        self.assertEqual(length, len(get_body))
+
+    def test_truncated_body_post_returns_400_not_405(self):
+        with mock.patch.object(self.world, "snapshot", wraps=self.world.snapshot) as snapshot:
+            raw = self.raw_request(
+                b"POST /api/state HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Type: application/json\r\n"
+                b"Content-Length: 10\r\n"
+                b"Connection: close\r\n\r\n"
+                b"xx"
+            )
+        head, _, body = raw.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 400"), head)
+        self.assertEqual(json.loads(body)["ok"], False)
+        self.assertEqual(snapshot.call_count, 0)
+        self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
+
+    def test_undefined_methods_return_json_405_on_state(self):
+        for method in ("PROPFIND", "BREW"):
+            status, headers, body = self.custom_request(method, "/api/state")
+            self.assertEqual(status, 405, method)
+            self.assertEqual(headers.get("Content-Type"),
+                             "application/json; charset=utf-8")
+            self.assertEqual(headers.get("Cache-Control"), "no-store")
+            payload = json.loads(body)
+            self.assertEqual(set(payload), {"ok", "message"})
+            self.assertFalse(payload["ok"])
+        self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
+
+    def test_undefined_methods_return_json_404_on_unknown_path(self):
+        for method in ("PROPFIND", "BREW"):
+            status, headers, body = self.custom_request(method, "/api/unknown")
+            self.assertEqual(status, 404, method)
+            self.assertIn("application/json", headers.get("Content-Type"))
+            self.assertEqual(json.loads(body)["ok"], False)
+        self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
+
+    def test_undefined_method_accepts_65536_body_and_reuses_connection(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("BREW", "/api/state", body=b"x" * 65536,
+                         headers={"Content-Type": "application/json"})
+            first = conn.getresponse()
+            self.assertEqual(first.status, 405)
+            self.assertEqual(json.loads(first.read())["ok"], False)
+
+            conn.request("GET", "/api/state")
+            second = conn.getresponse()
+            self.assertEqual(second.status, 200)
+            self.assertEqual(json.loads(second.read()), EXPECTED_STATE)
+        finally:
+            conn.close()
+
+    def test_undefined_method_rejects_65537_byte_body(self):
+        status, headers, body = self.custom_request(
+            "BREW", "/api/state", body=b"x" * 65537,
+            headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 413)
+        self.assertIn("application/json", headers.get("Content-Type"))
+        self.assertEqual(json.loads(body)["ok"], False)
+        self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
+
+    def test_undefined_method_rejects_invalid_content_length(self):
+        raw = self.raw_request(
+            b"BREW /api/state HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: abc\r\n"
+            b"Connection: close\r\n\r\n"
+        )
+        head, _, body = raw.partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"HTTP/1.1 400"), head)
+        self.assertEqual(json.loads(body)["ok"], False)
+
+    def test_undefined_method_rejects_chunked_body(self):
+        status, headers, body = self.custom_request(
+            "BREW", "/api/state", body=iter([b"{}"]),
+            headers={"Transfer-Encoding": "chunked"}, chunked=True)
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(body)["ok"], False)
+        self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
 
     def test_snapshot_failure_returns_500_without_leaking_details(self):
         marker = "SECRET_MARKER_500"
