@@ -1,4 +1,4 @@
-/* Python owns the world. This viewer only renders validated GET snapshots. */
+/* Python owns the world; the browser renders snapshots and serializes inputs. */
 (function () {
   'use strict';
   const CELL = 40;
@@ -83,7 +83,7 @@
     } finally { ctx.restore(); }
   }
 
-  function createViewer(doc, fetchState, { timeoutMs = 8000 } = {}) {
+  function createViewer(doc, fetchState, { timeoutMs = 8000, bindRefresh = true } = {}) {
     const byId = id => doc.getElementById(id);
     const button = byId('refreshState');
     const canvas = byId('map');
@@ -149,10 +149,159 @@
         }).finally(() => { clearTimeout(timer); button.disabled = false; button.textContent = '刷新状态'; inFlight = null; });
       return inFlight;
     }
-    button.addEventListener('click', refresh);
-    return { refresh };
+    if (bindRefresh) button.addEventListener('click', refresh);
+    return { refresh, render, showError };
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { validateState, drawMap, createViewer };
-  if (typeof document !== 'undefined') createViewer(document, window.fetch.bind(window)).refresh();
+  function createController(doc, fetchApi, { delayMs = 400, timeoutMs = 8000,
+    setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+    const byId = id => doc.getElementById(id);
+    const viewer = createViewer(doc, fetchApi, { bindRefresh: false });
+    const directions = [...doc.querySelectorAll('[data-dir]')];
+    let state = null, ready = false, epoch = 0, timer = null, automatic = false;
+    let queue = Promise.resolve(), pending = 0, starting = null, refreshing = null;
+
+    function controls() {
+      byId('autoControls').disabled = !state;
+      byId('manualControls').disabled = !ready || pending > 0 || state?.mode === 'running';
+      byId('start').disabled = !ready || pending > 0 || automatic;
+      // Interruption remains available while a step or start is in flight.
+      byId('pause').disabled = !state;
+      byId('reset').disabled = !state;
+      byId('refreshState').disabled = pending > 0;
+    }
+    function stop() {
+      epoch++; automatic = false;
+      clearTimer(timer); timer = null;
+      controls();
+      return epoch;
+    }
+    function apply(value, message) {
+      validateState(value);
+      viewer.render(value);
+      state = value; ready = true;
+      byId('previewNotice').textContent = '已连接 Python 实时状态；自动巡检每步等待响应与绘图完成后，再间隔 400 毫秒推进。';
+      byId('notice').textContent = message || (value.mode === 'running'
+        ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
+        : value.mode === 'complete' ? '巡检已完成，自动循环已停止。' : '状态读取成功，可以操作。');
+    }
+    async function request(path, body, token) {
+      // A slow mutation is not abandoned: pause/reset must wait for its reply.
+      // Aborting fetch cannot roll back a step already executing on the server.
+      const warning = setTimer(() => {
+        if (token !== epoch) return;
+        stop(); ready = false;
+        viewer.showError('请求响应超时，自动循环已停止；正在等待在途请求结束');
+        controls();
+      }, timeoutMs);
+      try {
+        const options = body === undefined ? { cache: 'no-store' } : {
+          method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        };
+        const response = await fetchApi(path, options);
+        let value;
+        try { value = await response.json(); } catch { throw new Error('后端未返回有效 JSON'); }
+        if (!response.ok || (body !== undefined && value?.ok !== true)) {
+          throw new Error(typeof value?.message === 'string' ? value.message : `请求失败（HTTP ${response.status}）`);
+        }
+        return validateState(body === undefined ? value : value.state);
+      } finally { clearTimer(warning); }
+    }
+    function enqueue(work) {
+      pending++; controls();
+      const result = queue.then(work);
+      queue = result.catch(() => {}).finally(() => { pending--; controls(); });
+      return result;
+    }
+    async function perform(path, body, token) {
+      try {
+        const value = await request(path, body, token);
+        if (token !== epoch) return false;
+        if (state && value.scene_id !== state.scene_id && path !== '/api/reset') {
+          stop();
+          apply(value, '场景已变化，已刷新实际状态；自动循环保持停止。');
+          return false;
+        }
+        apply(value);
+        return true;
+      } catch (error) {
+        if (token !== epoch) return false;
+        const failedEpoch = stop(); ready = false;
+        const message = error instanceof TypeError ? '无法连接后端' : error.message || '操作失败';
+        // An error response contains no snapshot. Read authoritative state before
+        // allowing further controls; this recovery GET belongs to the same queue.
+        try {
+          const actual = await request('/api/state', undefined, failedEpoch);
+          if (failedEpoch !== epoch) return false;
+          apply(actual, `${message}；已刷新实际状态，自动循环保持停止。`);
+        } catch {
+          if (failedEpoch === epoch) viewer.showError(message + '；无法刷新实际状态，自动循环已停止');
+        }
+        controls();
+        return false;
+      }
+    }
+    function schedule(token) {
+      if (token !== epoch || !automatic || state?.mode !== 'running') {
+        if (token === epoch) { automatic = false; controls(); }
+        return;
+      }
+      timer = setTimer(() => {
+        timer = null;
+        enqueue(async () => {
+          if (token !== epoch || !automatic) return false;
+          const ok = await perform('/api/step', {}, token);
+          if (ok) schedule(token);
+          return ok;
+        });
+      }, delayMs);
+    }
+    function start() {
+      if (starting) return starting;
+      if (!ready || pending || automatic) return Promise.resolve(false);
+      const token = stop(); automatic = true;
+      starting = enqueue(async () => {
+        const ok = await perform('/api/start', {}, token);
+        if (ok) schedule(token);
+        return ok;
+      }).finally(() => { starting = null; });
+      return starting;
+    }
+    function interrupt(path) {
+      const token = stop();
+      byId('notice').textContent = '本地调度已停止；等待在途请求后处理' + (path === '/api/reset' ? '重置。' : '暂停。');
+      return enqueue(() => perform(path, {}, token));
+    }
+    function move(direction) {
+      if (!ready || pending || automatic || state.mode === 'running' ||
+          !['up', 'down', 'left', 'right'].includes(direction)) return Promise.resolve(false);
+      const token = epoch;
+      return enqueue(() => perform('/api/move', { direction }, token));
+    }
+    function refresh() {
+      if (refreshing) return refreshing;
+      const token = stop();
+      refreshing = enqueue(() => perform('/api/state', undefined, token))
+        .finally(() => { refreshing = null; });
+      return refreshing;
+    }
+    byId('start').addEventListener('click', start);
+    byId('pause').addEventListener('click', () => interrupt('/api/pause'));
+    byId('reset').addEventListener('click', () => interrupt('/api/reset'));
+    byId('refreshState').addEventListener('click', refresh);
+    directions.forEach(button => button.addEventListener('click', () => move(button.dataset.dir)));
+    doc.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+          event.target?.closest?.('input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"])')) return;
+      const direction = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+        w: 'up', s: 'down', a: 'left', d: 'right' }[event.key.length === 1 ? event.key.toLowerCase() : event.key];
+      if (!direction || !ready || pending || automatic || state.mode === 'running') return;
+      event.preventDefault(); move(direction);
+    });
+    controls();
+    return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { validateState, drawMap, createViewer, createController };
+  if (typeof document !== 'undefined') createController(document, window.fetch.bind(window)).refresh();
 }());
