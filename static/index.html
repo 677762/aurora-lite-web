@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AURORA Lite · 智能巡检教学仿真</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
 </head>
 <body>
   <a href="#main">跳到主要内容</a>
@@ -12,15 +13,20 @@
     <p>AURORA LITE</p>
     <h1>二维智能巡检机器人</h1>
     <p>Python BFS 路径规划 · 火情安全观察 · 二维场景取证</p>
-    <p id="previewNotice">当前为页面结构预览，地图显示与交互功能尚未接入。</p>
+    <p id="previewNotice">地图等待加载后端状态；巡检控制等后续功能尚未接入。</p>
   </header>
 
   <main id="main" tabindex="-1">
     <section class="card stage" aria-labelledby="mapTitle">
       <div class="section-title">
         <h2 id="mapTitle">巡检地图</h2>
-        <p id="mapHint">地图未接入；场景规格为 18 列 × 12 行。</p>
+        <p id="mapHint">场景规格为 18 列 × 12 行；尚未读取状态。</p>
       </div>
+      <div class="row state-refresh">
+        <button type="button" id="refreshState">刷新状态</button>
+        <span class="hint">读取 Python 当前快照；不会移动机器人。</span>
+      </div>
+      <noscript><p>请启用 JavaScript 以读取状态和显示地图。</p></noscript>
       <fieldset class="fire-tools" disabled aria-describedby="mapHint">
         <legend>地图操作</legend>
         <button type="button" id="toolFire" aria-pressed="false">放置或清除火情</button>
@@ -29,8 +35,13 @@
       </fieldset>
       <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
       <canvas id="map" width="720" height="480" aria-label="18 列 12 行二维巡检地图" aria-describedby="mapHint mapDescription">
-        巡检地图使用 Canvas 显示。当前地图尚未接入；设备、日志和状态区域将在接入后提供文字信息。
+        巡检地图使用 Canvas 显示。机器人坐标及设备状态也会以文字展示。
       </canvas>
+      <ul class="map-legend" aria-label="地图图例">
+        <li>R 圆形：机器人</li><li>D 编号：设备（✓ 已巡检 / ! 故障）</li>
+        <li>灰块：固定墙</li><li>× 方块：障碍</li>
+        <li>! 菱形：火点（实色未观察 / 空心已发观察事件）</li><li>青色虚线：后端规划路径</li>
+      </ul>
       <p id="mapDescription" class="hint">地图用于展示机器人、设备、墙、障碍、火情与规划路径。火点始终禁行，人工确认火情不会清除火点。</p>
     </section>
 
