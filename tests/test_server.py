@@ -182,7 +182,7 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
 
     def test_unknown_paths_return_json_404(self):
-        for path in ("/", "/index.html", "/api", "/api/unknown", "/favicon.ico"):
+        for path in ("/missing.html", "/api", "/api/unknown", "/favicon.ico"):
             status, headers, body = self.request(path)
             self.assertEqual(status, 404, path)
             self.assertIn("application/json", headers.get("Content-Type"))

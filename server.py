@@ -1,12 +1,13 @@
 """AURORA Lite：Python 权威状态、HTTP 服务、BFS 寻路与手动操作。
 
-职责边界（D1 + D2 + D3）：
+职责边界（D1 + D2 + D3 + C3 静态服务）：
 - `World` 保存合同第 3 节的完整初始状态，是所有后续阶段的唯一权威状态源。
 - D2 在 `World` 内提供 `is_walkable()` 与 `bfs()`：四邻等权、固定上右下左顺序；
   寻路只读地图，不改变 path、logs、events 等任何状态。
 - D3 提供 `move()` 与 `reset()`：手动移动一格、按合同恢复初始场景；校验、变更与
   返回快照在同一把 RLock 内完成，reset 不替换锁。
 - `GET /api/state` 只读返回原始状态快照；start/pause/step 自动巡检仍属后续阶段。
+- C3 仅公开首页、样式和绘图脚本的固定 GET/HEAD 路径，不公开仓库目录。
 - 所有方法（含 GET/HEAD）共用同一请求体校验：超过 65536 字节返回 413；合法长度的请求体
   在读走后再响应，保证同一连接上的后续请求不被残留字节污染。
 - 未知路径 404、已实现路径的不支持方法 405、非法请求体 400、意外错误 500；
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import RLock
 from urllib.parse import urlsplit
 import json
@@ -29,6 +31,14 @@ import traceback
 
 WIDTH = 18
 HEIGHT = 12
+STATIC_ROOT = Path(__file__).resolve().parent / "static"
+# Exact public URLs only: no user-controlled filesystem paths or directory listing.
+STATIC_RESOURCES = {
+    "/": ("index.html", "text/html"),
+    "/index.html": ("index.html", "text/html"),
+    "/style.css": ("style.css", "text/css"),
+    "/app.js": ("app.js", "text/javascript"),
+}
 START = (1, 1)
 
 # 合同第 1 节：固定墙、设备坐标与名称。顺序即快照中的返回顺序。
@@ -394,12 +404,32 @@ class _AuroraHandler(BaseHTTPRequestHandler):
 
     # --- 方法分发 ---------------------------------------------------------
 
+    def _static_resource(self, path: str, *, head_only: bool) -> None:
+        filename, mime = STATIC_RESOURCES[path]
+        try:
+            data = (STATIC_ROOT / filename).read_bytes()
+        except FileNotFoundError:
+            self._error(404, "资源不存在。", with_body=not head_only)
+            return
+        self._response_started = True
+        self.send_response(200)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(data)
+
     def _serve(self, *, head_only: bool) -> None:
         self._response_started = False
         try:
             if self._reject_body(head_only=head_only):
                 return
             path = urlsplit(self.path).path
+            if path in STATIC_RESOURCES:
+                self._static_resource(path, head_only=head_only)
+                return
             if path == "/api/state":
                 payload = self.server.world.snapshot()  # type: ignore[attr-defined]
                 self._send_json(payload, with_body=not head_only)
@@ -446,8 +476,8 @@ class _AuroraHandler(BaseHTTPRequestHandler):
                 ok, message, state = self.server.world.reset()  # type: ignore[attr-defined]
                 self._send_json({"ok": True, "message": message, "state": state})
                 return
-            if path == "/api/state":
-                self._error(405, "该接口只支持 GET。")
+            if path == "/api/state" or path in STATIC_RESOURCES:
+                self._error(405, "该资源只支持 GET 或 HEAD。")
                 return
             self._error(404, "接口不存在或尚未实现。")
         except Exception:  # noqa: BLE001
@@ -459,7 +489,7 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             if self._reject_body():
                 return
             path = urlsplit(self.path).path
-            if path in IMPLEMENTED_PATHS:
+            if path in IMPLEMENTED_PATHS or path in STATIC_RESOURCES:
                 self._error(405, "该接口不支持此请求方法。")
                 return
             self._error(404, "接口不存在或尚未实现。")
@@ -489,7 +519,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8000,
 def main() -> None:
     httpd = create_server()
     host, port = httpd.server_address[:2]
-    print(f"AURORA Lite D1 服务已启动：http://{host}:{port}  （按 Ctrl+C 停止）", flush=True)
+    print(f"AURORA Lite 服务已启动：http://{host}:{port}  （按 Ctrl+C 停止）", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

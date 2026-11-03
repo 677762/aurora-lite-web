@@ -424,3 +424,27 @@ body > footer {
     outline-color: Highlight;
   }
 }
+
+.state-refresh {
+  align-items: center;
+}
+
+.map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.device-state {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.device-state p {
+  margin: 4px 0 0;
+}
