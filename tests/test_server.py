@@ -208,7 +208,8 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["ok"], False)
 
     def test_future_post_endpoints_return_404(self):
-        for path in ("/api/start", "/api/pause", "/api/step", "/api/move", "/api/reset"):
+        # D3 已实现 /api/move 与 /api/reset；其余自动巡检接口仍属未实现路径。
+        for path in ("/api/start", "/api/pause", "/api/step"):
             status, _, body = self.post(path, {})
             self.assertEqual(status, 404, path)
             self.assertEqual(json.loads(body)["ok"], False)
@@ -231,7 +232,8 @@ class HttpApiTests(unittest.TestCase):
         self.request("/api/state")
         self.request("/nope")
         self.post("/api/state", {})
-        self.post("/api/move", {"direction": "up"})
+        # 非法方向仍走 /api/move 的错误分支，用于验证失败不改变状态。
+        self.post("/api/move", {"direction": "sideways"})
         self.post("/api/start", b"x" * 65537)
         self.request("/api/state", "GET", b"x" * 65537, "application/json")
         self.request("/api/state", "HEAD", b"x" * 65537, "application/json")
