@@ -1,12 +1,14 @@
-"""AURORA Lite：Python 权威状态、HTTP 服务、BFS 寻路与手动操作。
+"""AURORA Lite：Python 权威状态、HTTP 服务、BFS 寻路、手动与自动巡检。
 
-职责边界（D1 + D2 + D3 + C3 静态服务）：
+职责边界（D1—D4 + C3 静态服务）：
 - `World` 保存合同第 3 节的完整初始状态，是所有后续阶段的唯一权威状态源。
 - D2 在 `World` 内提供 `is_walkable()` 与 `bfs()`：四邻等权、固定上右下左顺序；
   寻路只读地图，不改变 path、logs、events 等任何状态。
 - D3 提供 `move()` 与 `reset()`：手动移动一格、按合同恢复初始场景；校验、变更与
   返回快照在同一把 RLock 内完成，reset 不替换锁。
-- `GET /api/state` 只读返回原始状态快照；start/pause/step 自动巡检仍属后续阶段。
+- D4 提供 `start()`、`pause()`、`step()`：按最短可达距离选择设备目标，每次 step 最多
+  移动一格并在到达时完成检查；后端不启动任何自动移动计时器。
+- `GET /api/state` 只读返回原始状态快照。
 - C3 仅公开首页、样式和绘图脚本的固定 GET/HEAD 路径，不公开仓库目录。
 - 所有方法（含 GET/HEAD）共用同一请求体校验：超过 65536 字节返回 413；合法长度的请求体
   在读走后再响应，保证同一连接上的后续请求不被残留字节污染。
@@ -57,7 +59,18 @@ DIRECTIONS = ((0, -1), (1, 0), (0, 1), (-1, 0))
 MOVE_DELTAS = {"up": (0, -1), "right": (1, 0), "down": (0, 1), "left": (-1, 0)}
 
 # 已实现的 API 路径：错误方法返回 405；其他路径仍为 404。
-IMPLEMENTED_PATHS = frozenset({"/api/state", "/api/move", "/api/reset"})
+IMPLEMENTED_PATHS = frozenset({
+    "/api/state", "/api/move", "/api/reset",
+    "/api/start", "/api/pause", "/api/step",
+})
+
+
+def _device_order(device) -> int:
+    """设备 ID（D1…）的数字序号，用于同距离时的确定性排序。"""
+    identifier = device.get("id")
+    if isinstance(identifier, str) and identifier[1:].isdigit():
+        return int(identifier[1:])
+    return 10 ** 9
 
 
 def _as_point(value) -> tuple[int, int] | None:
@@ -105,6 +118,7 @@ class World:
         self.path: list[list[int]] = []
         self.logs: list[str] = []
         self.events: list[dict] = []
+        self.event_seq = 0
 
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
@@ -146,7 +160,164 @@ class World:
             self.path = []
             self.logs = []
             self.events = []
+            self.event_seq = 0
             return True, "场景已重置。", self._snapshot_unlocked()
+
+    def start(self) -> tuple[bool, str, dict]:
+        """选择设备目标并进入 running；不移动、不检查、不发事件。"""
+        with self._lock:
+            if self.mode == "running":
+                return True, "自动巡检已在运行。", self._snapshot_unlocked()
+            if not self._unchecked_devices_unlocked():
+                self._set_complete_unlocked()
+                return True, "所有设备均已巡检，任务完成。", self._snapshot_unlocked()
+            status = self._plan_next_unlocked()
+            if status == "ok":
+                self.mode = "running"
+                self.logs.append(f"自动巡检已启动：目标 {self.target}。")
+                return True, "自动巡检已启动。", self._snapshot_unlocked()
+            if status == "complete":
+                return True, "所有设备均已巡检，任务完成。", self._snapshot_unlocked()
+            return True, "部分设备不可达，已安全暂停。", self._snapshot_unlocked()
+
+    def pause(self) -> tuple[bool, str, dict]:
+        """running 改为 paused；其他模式保持不变且不重复记日志。"""
+        with self._lock:
+            if self.mode == "running":
+                self.mode = "paused"
+                self.logs.append("自动巡检已暂停。")
+                return True, "已暂停自动巡检。", self._snapshot_unlocked()
+            return True, "当前不在自动巡检状态，模式保持不变。", self._snapshot_unlocked()
+
+    def step(self) -> tuple[bool, str, dict | None]:
+        """执行一次自动巡检：先验证/重算计划，最多移动一格；非 running 返回失败。"""
+        with self._lock:
+            if self.mode != "running":
+                return False, "自动巡检未在运行，无法步进。", None
+            status = self._ensure_plan_unlocked()
+            if status == "complete":
+                return True, "所有设备巡检完成。", self._snapshot_unlocked()
+            if status == "paused":
+                return True, "目标不可达，已安全暂停。", self._snapshot_unlocked()
+            device = self._target_device_unlocked()
+            if device is None:
+                self._set_complete_unlocked()
+                return True, "所有设备巡检完成。", self._snapshot_unlocked()
+            if len(self.path) > 1:
+                nxt = self.path[1]
+                self.robot = [nxt[0], nxt[1]]
+                self.steps += 1
+            if self.robot == [device["x"], device["y"]]:
+                self._complete_device_unlocked(device)
+                status = self._plan_next_unlocked()
+                if status == "complete":
+                    return True, "所有设备巡检完成。", self._snapshot_unlocked()
+                if status == "paused":
+                    return True, "目标不可达，已安全暂停。", self._snapshot_unlocked()
+                return True, f"已巡检设备：{device['name']}。", self._snapshot_unlocked()
+            route = self.bfs((self.robot[0], self.robot[1]),
+                             (device["x"], device["y"]))
+            if not route:
+                smallest = self._smallest_pending_unlocked()
+                if smallest is not None:
+                    self._set_paused_unreachable_unlocked(smallest)
+                return True, "目标不可达，已安全暂停。", self._snapshot_unlocked()
+            self.path = [list(cell) for cell in route]
+            return True, "已自动前进一格。", self._snapshot_unlocked()
+
+    def _unchecked_devices_unlocked(self) -> list[dict]:
+        return [device for device in self.devices if not device["checked"]]
+
+    def _smallest_pending_unlocked(self) -> dict | None:
+        pending = self._unchecked_devices_unlocked()
+        return min(pending, key=_device_order) if pending else None
+
+    def _target_device_unlocked(self) -> dict | None:
+        if self.target is None or self.target_kind != "device":
+            return None
+        return next((device for device in self.devices
+                     if device["id"] == self.target), None)
+
+    def _choose_next_unlocked(self) -> tuple[dict | None, list[list[int]]]:
+        """未检查设备中按「最短可达、ID 数字序号」选择目标；无则 (None, [])。"""
+        origin = (self.robot[0], self.robot[1])
+        reachable = []
+        for device in self.devices:
+            if device["checked"]:
+                continue
+            route = self.bfs(origin, (device["x"], device["y"]))
+            if route:
+                reachable.append((len(route), _device_order(device), device, route))
+        if not reachable:
+            return None, []
+        reachable.sort(key=lambda item: (item[0], item[1]))
+        _, _, device, route = reachable[0]
+        return device, route
+
+    def _plan_next_unlocked(self) -> str:
+        """选择下一设备目标；返回 ok / complete / paused。"""
+        pending = self._unchecked_devices_unlocked()
+        if not pending:
+            self._set_complete_unlocked()
+            return "complete"
+        device, route = self._choose_next_unlocked()
+        if device is None:
+            self._set_paused_unreachable_unlocked(min(pending, key=_device_order))
+            return "paused"
+        self.target = device["id"]
+        self.target_kind = "device"
+        self.path = [list(cell) for cell in route]
+        return "ok"
+
+    def _set_complete_unlocked(self) -> None:
+        was_complete = self.mode == "complete"
+        self.mode = "complete"
+        self.target = None
+        self.target_kind = None
+        self.path = []
+        if not was_complete:
+            self.logs.append("所有设备巡检完成。")
+
+    def _set_paused_unreachable_unlocked(self, device: dict) -> None:
+        already = (self.mode == "paused" and self.target == device["id"]
+                   and self.target_kind == "device" and not self.path)
+        self.mode = "paused"
+        self.target = device["id"]
+        self.target_kind = "device"
+        self.path = []
+        if not already:
+            self.logs.append(f"{device['name']} 不可达，自动巡检已安全暂停。")
+
+    def _ensure_plan_unlocked(self) -> str:
+        """执行前验证计划；目标失效或不可达时重新选择。"""
+        device = self._target_device_unlocked()
+        if device is not None and not device["checked"]:
+            route = self.bfs((self.robot[0], self.robot[1]),
+                             (device["x"], device["y"]))
+            if route:
+                self.path = [list(cell) for cell in route]
+                return "ok"
+        return self._plan_next_unlocked()
+
+    def _complete_device_unlocked(self, device: dict) -> None:
+        device["checked"] = True
+        self.logs.append(f"已巡检设备：{device['name']}。")
+        if device.get("fault"):
+            self._emit_device_event_unlocked(device)
+
+    def _emit_device_event_unlocked(self, device: dict) -> None:
+        """异常设备首次完成检查时生成一次 device 类 photo_required。"""
+        self.event_seq += 1
+        self.events.append({
+            "id": self.event_seq,
+            "type": "photo_required",
+            "category": "device",
+            "fire_id": None,
+            "device_id": device["id"],
+            "name": device["name"],
+            "x": device["x"],
+            "y": device["y"],
+        })
 
     def _refresh_plan_unlocked(self) -> None:
         """手动移动后刷新已有待办计划；D3 尚无目标选择，无目标时不得遗留旧 path。"""
@@ -453,6 +624,22 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             if self._reject_body():
                 return
             path = urlsplit(self.path).path
+            if path in ("/api/start", "/api/pause", "/api/step"):
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if payload:
+                    self._error(400, "该接口不接受参数，请发送空对象 {}。")
+                    return
+                world = self.server.world  # type: ignore[attr-defined]
+                action = {"/api/start": world.start, "/api/pause": world.pause,
+                          "/api/step": world.step}[path]
+                ok, message, state = action()
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
             if path == "/api/move":
                 payload = self._json_object()
                 if payload is None:
