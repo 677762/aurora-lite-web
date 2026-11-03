@@ -13,7 +13,7 @@
     <p>AURORA LITE</p>
     <h1>二维智能巡检机器人</h1>
     <p>Python BFS 路径规划 · 火情安全观察 · 二维场景取证</p>
-    <p id="previewNotice">地图等待加载后端状态；巡检控制等后续功能尚未接入。</p>
+    <p id="previewNotice">正在连接后端；读取有效状态后启用巡检控制。</p>
   </header>
 
   <main id="main" tabindex="-1">
@@ -24,7 +24,7 @@
       </div>
       <div class="row state-refresh">
         <button type="button" id="refreshState">刷新状态</button>
-        <span class="hint">读取 Python 当前快照；不会移动机器人。</span>
+        <span class="hint">读取 Python 当前快照，同时停止本页自动调度；不会移动机器人。</span>
       </div>
       <noscript><p>请启用 JavaScript 以读取状态和显示地图。</p></noscript>
       <fieldset class="fire-tools" disabled aria-describedby="mapHint">
@@ -51,8 +51,8 @@
           <h2 id="controlsTitle">机器人控制台</h2>
           <p>运行状态：<strong id="mode">未接入</strong></p>
         </div>
-        <p id="notice" role="status" aria-live="polite">尚未连接后端，控制功能未接入。</p>
-        <fieldset disabled aria-describedby="notice">
+        <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
+        <fieldset id="autoControls" disabled aria-describedby="notice">
           <legend>自动巡检</legend>
           <div class="row">
             <button type="button" id="start" class="primary">开始自动巡检</button>
@@ -60,7 +60,7 @@
             <button type="button" id="reset">重置场景</button>
           </div>
         </fieldset>
-        <fieldset disabled aria-describedby="manualHint notice">
+        <fieldset id="manualControls" disabled aria-describedby="manualHint notice">
           <legend>手动驾驶</legend>
           <div class="direction">
             <button type="button" data-dir="up" class="up" aria-label="机器人向上移动">↑</button>
@@ -69,7 +69,7 @@
             <button type="button" data-dir="right" aria-label="机器人向右移动">→</button>
           </div>
         </fieldset>
-        <p id="manualHint" class="hint">手动驾驶前须暂停巡检；机器人不能进入墙、障碍或任何仍存在的火点。</p>
+        <p id="manualHint" class="hint">暂停后可用方向按钮、方向键或 W/A/S/D 单步驾驶（按住不连发）；在输入框或按钮上操作键盘时不驾驶。机器人不能进入墙、障碍或火点。暂停与重置会等待在途的一步完成。</p>
         <dl class="stats">
           <div><dt>移动步数</dt><dd id="steps">未接入</dd></div>
           <div><dt>已巡检设备</dt><dd id="checked">未接入</dd></div>
