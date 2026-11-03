@@ -1,10 +1,12 @@
-"""AURORA Lite：Python 权威状态、只读 HTTP 服务与 BFS 寻路。
+"""AURORA Lite：Python 权威状态、HTTP 服务、BFS 寻路与手动操作。
 
-职责边界（D1 + D2）：
+职责边界（D1 + D2 + D3）：
 - `World` 保存合同第 3 节的完整初始状态，是所有后续阶段的唯一权威状态源。
 - D2 在 `World` 内提供 `is_walkable()` 与 `bfs()`：四邻等权、固定上右下左顺序；
   寻路只读地图，不改变 path、logs、events 等任何状态。
-- `GET /api/state` 只读返回原始状态快照；移动、巡检、火情、reset 仍属后续阶段。
+- D3 提供 `move()` 与 `reset()`：手动移动一格、按合同恢复初始场景；校验、变更与
+  返回快照在同一把 RLock 内完成，reset 不替换锁。
+- `GET /api/state` 只读返回原始状态快照；start/pause/step 自动巡检仍属后续阶段。
 - 所有方法（含 GET/HEAD）共用同一请求体校验：超过 65536 字节返回 413；合法长度的请求体
   在读走后再响应，保证同一连接上的后续请求不被残留字节污染。
 - 未知路径 404、已实现路径的不支持方法 405、非法请求体 400、意外错误 500；
@@ -40,6 +42,12 @@ DEVICES = (
 
 # 合同第 4 节：四邻等权，固定邻居顺序 上、右、下、左。
 DIRECTIONS = ((0, -1), (1, 0), (0, 1), (-1, 0))
+
+# 手动移动的方向名区分大小写（合同第 2、4 节）。
+MOVE_DELTAS = {"up": (0, -1), "right": (1, 0), "down": (0, 1), "left": (-1, 0)}
+
+# 已实现的 API 路径：错误方法返回 405；其他路径仍为 404。
+IMPLEMENTED_PATHS = frozenset({"/api/state", "/api/move", "/api/reset"})
 
 
 def _as_point(value) -> tuple[int, int] | None:
@@ -91,23 +99,79 @@ class World:
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
         with self._lock:
-            return {
-                "scene_id": self.scene_id,
-                "width": self.width,
-                "height": self.height,
-                "walls": [list(cell) for cell in self.walls],
-                "obstacles": [list(cell) for cell in self.obstacles],
-                "fires": [dict(fire) for fire in self.fires],
-                "robot": list(self.robot),
-                "mode": self.mode,
-                "steps": self.steps,
-                "devices": [dict(device) for device in self.devices],
-                "target": self.target,
-                "target_kind": self.target_kind,
-                "path": [list(cell) for cell in self.path],
-                "logs": list(self.logs),
-                "events": [dict(event) for event in self.events],
-            }
+            return self._snapshot_unlocked()
+
+    def move(self, direction) -> tuple[bool, str, dict | None]:
+        """手动移动一格；成功返回 (True, 消息, 同锁快照)，失败返回 (False, 消息, None)。"""
+        with self._lock:
+            if self.mode == "running":
+                return False, "自动巡检运行中，请先暂停再手动移动。", None
+            if not isinstance(direction, str) or direction not in MOVE_DELTAS:
+                return False, "无效方向；仅支持 up、down、left、right。", None
+            dx, dy = MOVE_DELTAS[direction]
+            target = (self.robot[0] + dx, self.robot[1] + dy)
+            if not self._walkable_unlocked(target):
+                return False, "前方有墙、障碍或火情危险区，不能进入。", None
+            self.robot = [target[0], target[1]]
+            self.steps += 1
+            if self.mode == "complete":
+                self.mode = "paused"
+            self.logs.append(f"手动移动到 ({target[0]}, {target[1]})。")
+            self._refresh_plan_unlocked()
+            return True, "手动移动成功。", self._snapshot_unlocked()
+
+    def reset(self) -> tuple[bool, str, dict]:
+        """按合同恢复初始场景，scene_id 在当前值上 +1；保留同一把 RLock。"""
+        with self._lock:
+            self.scene_id += 1
+            self.walls = [list(cell) for cell in WALLS]
+            self.obstacles = []
+            self.fires = []
+            self.robot = list(START)
+            self.mode = "idle"
+            self.steps = 0
+            self.devices = [dict(device) for device in DEVICES]
+            self.target = None
+            self.target_kind = None
+            self.path = []
+            self.logs = []
+            self.events = []
+            return True, "场景已重置。", self._snapshot_unlocked()
+
+    def _refresh_plan_unlocked(self) -> None:
+        """手动移动后刷新已有待办计划；D3 尚无目标选择，无目标时不得遗留旧 path。"""
+        if self.target is None or self.target_kind is None:
+            self.path = []
+            return
+        if self.target_kind == "device":
+            device = next((d for d in self.devices if d.get("id") == self.target), None)
+            if device is None:
+                self.path = []
+                return
+            self.path = self.bfs((self.robot[0], self.robot[1]),
+                                 (device["x"], device["y"]))
+            return
+        self.path = []
+
+    def _snapshot_unlocked(self) -> dict:
+        """调用方需持有锁；返回与内部状态无共享引用的深复制。"""
+        return {
+            "scene_id": self.scene_id,
+            "width": self.width,
+            "height": self.height,
+            "walls": [list(cell) for cell in self.walls],
+            "obstacles": [list(cell) for cell in self.obstacles],
+            "fires": [dict(fire) for fire in self.fires],
+            "robot": list(self.robot),
+            "mode": self.mode,
+            "steps": self.steps,
+            "devices": [dict(device) for device in self.devices],
+            "target": self.target,
+            "target_kind": self.target_kind,
+            "path": [list(cell) for cell in self.path],
+            "logs": list(self.logs),
+            "events": [dict(event) for event in self.events],
+        }
 
     def is_walkable(self, x, y) -> bool:
         """界内且非墙、动态障碍或任意现存火格；设备格可通行。非法类型返回 False。"""
@@ -254,6 +318,18 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         return True
 
+    def _read_body(self, length: int) -> bytes | None:
+        """读取恰好 length 字节；连接提前结束则返回 None。"""
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, MAX_BODY_BYTES))
+            if not chunk:
+                return None
+            remaining -= len(chunk)
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     def _drain_available(self) -> None:
         """关闭连接前读走已到达的字节，降低 RST 丢弃响应的概率。"""
         timeout = DRAIN_TIMEOUT_SECONDS
@@ -267,7 +343,8 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             pass
 
     def _reject_body(self, *, head_only: bool = False) -> bool:
-        """在路径分发前完成请求体校验。返回 True 表示已发送错误响应。"""
+        """在路径分发前完成请求体校验；通过时把正文存入 self._body。"""
+        self._body = b""
         with_body = not head_only
         if self.headers.get("Transfer-Encoding"):
             self._drain_available()
@@ -286,12 +363,34 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             self._error(413, "请求体过大，最多允许 65536 字节。",
                         with_body=with_body, close=True)
             return True
-        if not self._discard_body(length):
+        data = self._read_body(length)
+        if data is None:
             # 请求体不完整：必须停止分发，不能把半截请求当成合法业务请求。
             self._error(400, "请求体不完整，连接已关闭。",
                         with_body=with_body, close=True)
             return True
+        self._body = data
         return False
+
+    def _json_object(self) -> dict | None:
+        """把 self._body 解析为 JSON 对象；失败时发送 400 并返回 None。"""
+        if not self._body:
+            self._error(400, "请求体不能为空，必须是 JSON 对象。")
+            return None
+        try:
+            text = self._body.decode("utf-8")
+        except UnicodeDecodeError:
+            self._error(400, "请求体必须使用 UTF-8 编码。")
+            return None
+        try:
+            payload = json.loads(text)
+        except (ValueError, RecursionError):
+            self._error(400, "JSON 数据格式错误。")
+            return None
+        if not isinstance(payload, dict):
+            self._error(400, "请求体必须是 JSON 对象。")
+            return None
+        return payload
 
     # --- 方法分发 ---------------------------------------------------------
 
@@ -300,9 +399,13 @@ class _AuroraHandler(BaseHTTPRequestHandler):
         try:
             if self._reject_body(head_only=head_only):
                 return
-            if urlsplit(self.path).path == "/api/state":
+            path = urlsplit(self.path).path
+            if path == "/api/state":
                 payload = self.server.world.snapshot()  # type: ignore[attr-defined]
                 self._send_json(payload, with_body=not head_only)
+                return
+            if path in IMPLEMENTED_PATHS:
+                self._error(405, "该接口不支持此请求方法。", with_body=not head_only)
                 return
             self._error(404, "接口或资源不存在。", with_body=not head_only)
         except Exception:  # noqa: BLE001 - 统一转 500，细节只写服务端日志
@@ -319,10 +422,33 @@ class _AuroraHandler(BaseHTTPRequestHandler):
         try:
             if self._reject_body():
                 return
-            if urlsplit(self.path).path == "/api/state":
+            path = urlsplit(self.path).path
+            if path == "/api/move":
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if set(payload) != {"direction"}:
+                    self._error(400, "请求必须且只能包含 direction 字段。")
+                    return
+                ok, message, state = self.server.world.move(payload.get("direction"))  # type: ignore[attr-defined]
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
+            if path == "/api/reset":
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if payload:
+                    self._error(400, "reset 不接受参数，请发送空对象 {}。")
+                    return
+                ok, message, state = self.server.world.reset()  # type: ignore[attr-defined]
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
+            if path == "/api/state":
                 self._error(405, "该接口只支持 GET。")
                 return
-            # D1 未实现任何 POST 接口；不得伪造成功。
             self._error(404, "接口不存在或尚未实现。")
         except Exception:  # noqa: BLE001
             self._server_error()
@@ -332,7 +458,8 @@ class _AuroraHandler(BaseHTTPRequestHandler):
         try:
             if self._reject_body():
                 return
-            if urlsplit(self.path).path == "/api/state":
+            path = urlsplit(self.path).path
+            if path in IMPLEMENTED_PATHS:
                 self._error(405, "该接口不支持此请求方法。")
                 return
             self._error(404, "接口不存在或尚未实现。")
