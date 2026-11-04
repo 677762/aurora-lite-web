@@ -68,7 +68,7 @@ class WorldFireEditingTests(unittest.TestCase):
     def test_invalid_fire_cells_are_rejected_without_change(self):
         self.world.obstacles.append([2, 1])
         for x, y in ((True, 4), (5, False), (5.0, 4), ("5", 4), (-1, 0),
-                     (18, 0), (0, 12), (8, 2), (2, 1), (1, 1), (3, 2)):
+                     (18, 0), (0, 12), (6, 2), (2, 1), (1, 1), (3, 2)):
             before = self.world.snapshot()
             ok, message, state = self.world.fire(x, y)
             self.assertFalse(ok, (x, y))
@@ -136,29 +136,29 @@ class WorldFirePlanningTests(unittest.TestCase):
         self.assertEqual(state["target"], "F2")
 
     def test_fire_neighbor_tie_breaks_by_y_then_x(self):
-        self.world.robot = [6, 6]
-        self.world.fire(5, 5)
+        self.world.robot = [8, 6]
+        self.world.fire(7, 5)
         ok, _, state = self.world.start()
         self.assertTrue(ok)
-        self.assertEqual(state["path"][-1], [6, 5])
+        self.assertEqual(state["path"][-1], [8, 5])
 
     def test_fire_neighbor_blocked_by_obstacle_or_other_fire(self):
-        self.world.robot = [6, 6]
-        self.world.obstacles.append([6, 5])
-        self.world.fire(5, 5)
+        self.world.robot = [8, 6]
+        self.world.obstacles.append([8, 5])
+        self.world.fire(7, 5)
         state = self.world.start()[2]
-        self.assertEqual(state["path"][-1], [5, 6])
+        self.assertEqual(state["path"][-1], [7, 6])
 
         other = World()
-        other.robot = [5, 7]
+        other.robot = [7, 7]
         other.fires = [
-            {"id": "F1", "x": 5, "y": 5, "observed": False},
-            {"id": "F2", "x": 6, "y": 5, "observed": False},
+            {"id": "F1", "x": 7, "y": 5, "observed": False},
+            {"id": "F2", "x": 8, "y": 5, "observed": False},
         ]
         state = other.start()[2]
         self.assertEqual(state["target"], "F1")
-        self.assertEqual(state["path"][-1], [5, 6])
-        self.assertNotIn([6, 5], state["path"])
+        self.assertEqual(state["path"][-1], [7, 6])
+        self.assertNotIn([8, 5], state["path"])
 
     def test_unreachable_fire_pauses_with_smallest_id(self):
         self.world.obstacles = [[5, 4], [6, 5], [5, 6], [4, 5]]
@@ -519,7 +519,7 @@ class FireHttpTests(unittest.TestCase):
         cases = ({}, {"x": 5}, {"y": 4}, {"x": 5, "y": 4, "z": 1},
                  {"x": True, "y": 4}, {"x": 5.0, "y": 4}, {"x": "5", "y": 4},
                  {"x": -1, "y": 4}, {"x": 18, "y": 4}, {"x": 5, "y": 12},
-                 {"x": 8, "y": 2}, {"x": 1, "y": 1}, {"x": 3, "y": 2})
+                 {"x": 6, "y": 2}, {"x": 1, "y": 1}, {"x": 3, "y": 2})
         for payload in cases:
             status, _, body = self.post_json("/api/fire", payload)
             self.assertEqual(status, 400, payload)

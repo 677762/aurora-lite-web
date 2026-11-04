@@ -20,7 +20,7 @@ EXPECTED_STATE = {
     "scene_id": 1,
     "width": 18,
     "height": 12,
-    "walls": [[8, 2], [8, 3], [8, 4], [8, 6], [8, 7], [8, 8], [8, 9]],
+    "walls": [[6, 2], [6, 3], [6, 4], [6, 5], [11, 1], [11, 2], [11, 3], [8, 7], [9, 7], [10, 7], [11, 7], [4, 8], [4, 9], [4, 10], [15, 5], [15, 6], [15, 7], [15, 8]],
     "obstacles": [],
     "fires": [],
     "robot": [1, 1],
@@ -105,12 +105,12 @@ class WorldMoveTests(unittest.TestCase):
         self.assertEqual(self.world.snapshot(), before)
 
     def test_wall_blocks(self):
-        self.world.robot = [7, 2]
+        self.world.robot = [5, 2]
         ok, message, snapshot = self.world.move("right")
         self.assertFalse(ok)
         self.assertIsNone(snapshot)
         self.assertTrue(message)
-        self.assertEqual(self.world.snapshot()["robot"], [7, 2])
+        self.assertEqual(self.world.snapshot()["robot"], [5, 2])
         self.assertEqual(self.world.snapshot()["steps"], 0)
 
     def test_dynamic_obstacle_blocks(self):
