@@ -159,7 +159,7 @@ class WorldAutoInspectionTests(unittest.TestCase):
         self.assertEqual(final["path"], [])
         self.assertEqual(checked_order, ["D1", "D3", "D4", "D2"])
         self.assertEqual(final["steps"], moves)
-        self.assertEqual(final["steps"], 30)
+        self.assertEqual(final["steps"], 32)
 
     def test_arrival_checks_device_and_plans_next_without_extra_move(self):
         self.world.start()
@@ -532,7 +532,7 @@ class AutoInspectionHttpTests(unittest.TestCase):
         final = self.world.snapshot()
         self.assertEqual(final["mode"], "complete")
         self.assertTrue(all(device["checked"] for device in final["devices"]))
-        self.assertEqual(final["steps"], 30)
+        self.assertEqual(final["steps"], 32)
         self.assertEqual(final["events"], [])
 
     def test_unknown_future_path_still_404(self):

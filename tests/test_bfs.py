@@ -19,7 +19,7 @@ class WalkableTests(unittest.TestCase):
         self.world = World()
 
     def test_open_and_edge_cells_are_walkable(self):
-        # 合同只有 7 面固定墙，边界格本身可通行；越界由坐标范围排除。
+        # 合同只有 18 格固定墙，边界格本身可通行；越界由坐标范围排除。
         self.assertTrue(self.world.is_walkable(1, 1))
         self.assertTrue(self.world.is_walkable(1, 2))
         self.assertTrue(self.world.is_walkable(0, 0))
@@ -101,7 +101,7 @@ class BfsTests(unittest.TestCase):
     def test_avoids_fixed_wall_and_is_shortest(self):
         route = self.world.bfs((1, 2), (9, 2))
         self.assert_route(route, (1, 2), (9, 2))
-        self.assertNotIn([8, 2], route)
+        self.assertNotIn([6, 2], route)
         self.assertEqual(len(route), 11)  # 曼哈顿距离 8，绕墙至少多 2 步
 
     def test_avoids_dynamic_obstacle(self):
@@ -126,7 +126,7 @@ class BfsTests(unittest.TestCase):
         self.assertIn([3, 2], route)
 
     def test_same_blocked_point_returns_empty(self):
-        self.assertEqual(self.world.bfs((8, 2), (8, 2)), [])
+        self.assertEqual(self.world.bfs((6, 2), (6, 2)), [])
         self.world.fires = [{"id": "F1", "x": 2, "y": 1, "observed": True}]
         self.assertEqual(self.world.bfs((2, 1), (2, 1)), [])
 
@@ -137,8 +137,8 @@ class BfsTests(unittest.TestCase):
         self.assertTrue(self.world.is_walkable(1, 1))
 
     def test_blocked_endpoints_return_empty(self):
-        self.assertEqual(self.world.bfs((8, 2), (1, 1)), [])
-        self.assertEqual(self.world.bfs((1, 1), (8, 2)), [])
+        self.assertEqual(self.world.bfs((6, 2), (1, 1)), [])
+        self.assertEqual(self.world.bfs((1, 1), (6, 2)), [])
         self.world.obstacles.append([2, 1])
         self.assertEqual(self.world.bfs((1, 1), (2, 1)), [])
 
