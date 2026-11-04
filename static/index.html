@@ -100,7 +100,14 @@
 
       <section class="card" id="speedControls" aria-labelledby="speedTitle">
         <h2 id="speedTitle">巡检倍速</h2>
-        <p class="empty">倍速功能未接入。预留 0.5×、1×、2×、4× 四档。</p>
+        <label for="speed">巡检速度</label>
+        <select id="speed" aria-describedby="speedHint">
+          <option value="0.5">0.5× · 慢速</option>
+          <option value="1" selected>1× · 标准</option>
+          <option value="2">2× · 快速</option>
+          <option value="4">4× · 高速</option>
+        </select>
+        <p id="speedHint" class="hint">默认 1×；每步完成后等待 400 毫秒。</p>
       </section>
 
       <section class="card" id="replayControls" aria-labelledby="replayTitle">

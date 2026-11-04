@@ -181,3 +181,58 @@ test('a different server scene stops the old automatic loop', async () => {
   await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
   assert.equal(h.timers.size, 0); assert.match(h.doc.getElementById('notice').textContent, /场景已变化/);
 });
+for (const [speed, delay] of [['0.5', 800], ['1', 400], ['2', 200], ['4', 100]]) {
+  test(`speed ${speed} schedules ${delay}ms after each response without a speed API`, async () => {
+    const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : reply(snapshot({ mode: 'running' })));
+    await h.app.refresh(); await flush();
+    assert.equal(h.doc.getElementById('speed').value, '1');
+    h.doc.getElementById('speed').value = speed; h.doc.getElementById('speed').change();
+    assert.equal(h.calls.length, 1);
+    await h.app.start(); await flush(); await h.tick(delay);
+    assert.deepEqual([...h.timers.values()].map(t => t.ms), [delay]);
+    assert.deepEqual(h.calls.map(([p]) => p), ['/api/state', '/api/start', '/api/step']);
+    await h.app.pause();
+  });
+}
+test('rapid speed changes retain the current wait and use the latest speed after slow JSON and drawing', async () => {
+  const body = deferred();
+  const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : path === '/api/step'
+    ? { ok: true, json: () => body.promise } : reply(snapshot({ mode: 'running' })));
+  await h.app.refresh(); await flush(); await h.app.start(); await flush();
+  for (const value of ['4','0.5','2','4']) h.app.setSpeed(value);
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), [400]);
+  await h.tick();
+  for (const value of ['1','4','2']) h.app.setSpeed(value);
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), [8000]);
+  assert.equal(h.calls.filter(([p]) => p === '/api/step').length, 1);
+  body.resolve({ ok: true, state: snapshot({ mode: 'running', steps: 7 }) }); await flush();
+  assert.equal(h.doc.getElementById('steps').textContent, '7');
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), [200]);
+  await h.app.pause();
+});
+for (const action of ['pause', 'reset']) test(`speed changes cannot undo ${action} while step is in flight`, async () => {
+  const step = deferred();
+  let scene = 1;
+  const h = setup(async path => {
+    if (path === '/api/state') return reply(snapshot(), false);
+    if (path === '/api/step') return step.promise;
+    if (path === '/api/reset') scene++;
+    return reply(snapshot({ mode: path === '/api/start' ? 'running' : action === 'pause' ? 'paused' : 'idle', scene_id: scene }));
+  });
+  await h.app.refresh(); await flush(); h.app.setSpeed('4'); await h.app.start(); await flush(); await h.tick(100);
+  const interrupt = h.app[action](); h.app.setSpeed('0.5'); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/step');
+  step.resolve(reply(snapshot({ mode: 'running', steps: 9 }))); await interrupt; await flush();
+  h.app.setSpeed('2'); assert.equal(h.timers.size, 0);
+  assert.equal(h.doc.getElementById('steps').textContent, '0');
+  await h.app.start(); await flush(); assert.deepEqual([...h.timers.values()].map(t => t.ms), [200]);
+  await h.app.pause();
+});
+test('invalid speed is rejected; changes after an error never restart a loop', async () => {
+  const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : path === '/api/start'
+    ? reply(snapshot({ mode: 'running' })) : { ok: false, json: async () => ({ message: '错误' }) });
+  for (const value of ['', '3', 'Infinity', '__proto__', null, 4]) assert.equal(h.app.setSpeed(value), false);
+  assert.equal(h.doc.getElementById('speed').value, '1');
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
+  const before = h.calls.length; h.app.setSpeed('4'); assert.equal(h.calls.length, before); assert.equal(h.timers.size, 0);
+});
