@@ -275,7 +275,7 @@ test('fire tool is opt-in; pointer conversion and random fire send exact queued 
   await h.doc.getElementById('randomFire').click(); await flush();
   assert.equal(h.calls.at(-1)[0], '/api/random-fire');
   assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {});
-  assert.equal(h.doc.getElementById('toolWall').disabled, true);
+  assert.equal(h.doc.getElementById('toolWall').disabled, false);
   assert.match(h.doc.getElementById('mapHint').textContent, /放置.*清除/);
 });
 
@@ -417,4 +417,35 @@ test('malformed event IDs/categories/coordinates cannot generate evidence or rep
     value = fireState({ events: [fireEvent(1, patch)] });
     assert.equal(await h.app.refresh(), false); await flush(); assert.equal(photos(h).length, 0);
   }
+});
+
+test('C7 obstacle tool is exclusive and posts scaled coordinates', async () => {
+  const h = setup(async p => reply(snapshot(), p !== '/api/state'));
+  await h.app.refresh(); await flush();
+  h.doc.getElementById('toolFire').click(); h.doc.getElementById('toolWall').click();
+  assert.equal(h.doc.getElementById('toolFire').attrs['aria-pressed'], 'false');
+  await h.doc.getElementById('map').click({clientX:171,clientY:251}); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/obstacle');
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {x:3,y:2});
+});
+test('C7 fault buttons use real state, serialize edits, and lock checked devices', async () => {
+  const device={id:'D1',name:'设备1',x:3,y:2,fault:false,checked:false};
+  const pending=deferred();
+  const h=setup(async p => p==='/api/state' ? reply(snapshot({devices:[device]}),false) : pending.promise);
+  await h.app.refresh(); await flush();
+  const button=h.doc.getElementById('devices').children[0].children[2];
+  const first=button.click(); await flush();
+  assert.equal(button.disabled,true); assert.equal(await h.app.obstacle(2,2),false);
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body),{device_id:'D1'});
+  pending.resolve(reply(snapshot({devices:[{...device,fault:true,checked:true}]}))); await first; await flush();
+  assert.equal(h.doc.getElementById('devices').children[0].children[2].disabled,true);
+  assert.equal(await h.app.fault('D1'),false);
+});
+test('C7 logs display literal backend text newest first and reset clears it', async () => {
+  const h=setup(async p => p==='/api/state' ? reply(snapshot({logs:['first','<img src=x>']}),false) : reply(snapshot({scene_id:2})));
+  await h.app.refresh(); await flush();
+  const list=h.doc.getElementById('logs');
+  assert.deepEqual(list.children.map(x=>x.textContent),['<img src=x>','first']);
+  assert.equal(list.children[0].innerHTML,undefined);
+  await h.app.reset(); await flush(); assert.match(list.children[0].textContent,/暂无/);
 });
