@@ -30,7 +30,7 @@
       <fieldset id="fireControls" class="fire-tools" disabled aria-describedby="mapHint">
         <legend>地图操作</legend>
         <button type="button" id="toolFire" aria-pressed="false">放置或清除火情</button>
-        <button type="button" id="toolWall" aria-pressed="false" disabled>障碍编辑（未接入）</button>
+        <button type="button" id="toolWall" aria-pressed="false" disabled>添加或移除障碍</button>
         <button type="button" id="randomFire" class="danger">随机火情</button>
       </fieldset>
       <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
@@ -95,7 +95,7 @@
 
       <section class="card" aria-labelledby="logsTitle">
         <h2 id="logsTitle">巡检日志</h2>
-        <ul id="logs"><li class="empty">日志未接入。</li></ul>
+        <ul id="logs"><li class="empty">暂无巡检日志。</li></ul>
       </section>
 
       <section class="card" id="speedControls" aria-labelledby="speedTitle">

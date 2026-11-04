@@ -35,7 +35,7 @@
         typeof item.id === 'string' && point([item.x, item.y]) && typeof item.observed === 'boolean') &&
       ((state.target === null && state.target_kind === null) ||
         (typeof state.target === 'string' && ['device', 'fire'].includes(state.target_kind))) &&
-      Array.isArray(state.logs) && Array.isArray(state.events) && state.events.every((event, index) =>
+      Array.isArray(state.logs) && state.logs.every(line => typeof line === 'string') && Array.isArray(state.events) && state.events.every((event, index) =>
         photoEvent(event) && (index === 0 || state.events[index - 1].id < event.id));
     if (!valid) throw new Error('后端状态格式不正确');
     return state;
@@ -99,7 +99,7 @@
     } finally { ctx.restore(); }
   }
 
-  function createViewer(doc, fetchState, { timeoutMs = 8000, bindRefresh = true } = {}) {
+  function createViewer(doc, fetchState, { timeoutMs = 8000, bindRefresh = true, onFault = null } = {}) {
     const byId = id => doc.getElementById(id);
     const button = byId('refreshState');
     const canvas = byId('map');
@@ -124,10 +124,26 @@
         const title = doc.createElement('strong'); title.textContent = device.id + ' · ' + device.name;
         const detail = doc.createElement('p');
         detail.textContent = `坐标 (${device.x}, ${device.y}) · ${device.checked ? '已巡检' : '未巡检'} · ${device.fault ? '故障' : '正常'}`;
-        card.append(title, detail); return card;
+        card.append(title, detail);
+        if (onFault) {
+          const button = doc.createElement('button'); button.type = 'button';
+          button.textContent = device.checked ? '已巡检，故障状态已锁定' : device.fault ? '恢复正常' : '标记故障';
+          button.disabled = device.checked; button.dataset.deviceId = device.id;
+          button.addEventListener('click', () => onFault(device.id, state.scene_id));
+          card.append(button);
+        }
+        return card;
       });
       ctx.clearRect(0, 0, 720, 480); ctx.drawImage(buffer, 0, 0);
       byId('devices').replaceChildren(...cards);
+      const logs = state.logs.slice().reverse().map(line => {
+        const item = doc.createElement('li'); item.textContent = line; return item;
+      });
+      if (!logs.length) {
+        const empty = doc.createElement('li'); empty.className = 'empty';
+        empty.textContent = '暂无巡检日志。'; logs.push(empty);
+      }
+      byId('logs').replaceChildren(...logs);
       byId('mode').textContent = MODES[state.mode];
       byId('steps').textContent = String(state.steps);
       byId('checked').textContent = `${state.devices.filter(item => item.checked).length} / ${state.devices.length}`;
@@ -253,11 +269,11 @@
   function createController(doc, fetchApi, { timeoutMs = 8000,
     setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
     const byId = id => doc.getElementById(id);
-    const viewer = createViewer(doc, fetchApi, { bindRefresh: false });
+    const viewer = createViewer(doc, fetchApi, { bindRefresh: false, onFault: fault });
     const gallery = createPhotoGallery(doc, retryPhoto);
     const directions = [...doc.querySelectorAll('[data-dir]')];
     let state = null, ready = false, epoch = 0, timer = null, automatic = false;
-    let fireTool = false;
+    let fireTool = false, wallTool = false;
     let queue = Promise.resolve(), pending = 0, starting = null, refreshing = null;
     const speedDelays = new Map([['0.5', 800], ['1', 400], ['2', 200], ['4', 100]]);
     let speed = '1', delayMs = 400;
@@ -279,13 +295,17 @@
       byId('reset').disabled = !state;
       byId('refreshState').disabled = pending > 0;
       byId('fireControls').disabled = !ready || pending > 0;
-      // Dynamic obstacle editing belongs to C7, after its backend stage.
-      byId('toolWall').disabled = true;
+      byId('toolWall').disabled = !ready || pending > 0;
+      for (const card of byId('devices').children) {
+        const button = card.children[2];
+        if (button) button.disabled = !ready || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
+      }
     }
     function toolHint() {
       byId('toolFire').setAttribute('aria-pressed', String(fireTool));
+      byId('toolWall').setAttribute('aria-pressed', String(wallTool));
       if (state) byId('mapHint').textContent = `18 列 × 12 行 · 场景 ${state.scene_id} · ` +
-        (fireTool ? '点击地图放置或清除火情；火格始终禁行。' : '点击“放置或清除火情”后可编辑地图。');
+        (fireTool ? '点击地图放置或清除火情；火格始终禁行。' : wallTool ? '点击地图添加或移除障碍；固定墙不可编辑。' : '选择火情或障碍工具后点击地图编辑。');
     }
     function stop() {
       epoch++; automatic = false;
@@ -410,9 +430,13 @@
       return enqueue(async () => {
         const ok = await perform(path, body, token);
         if (ok && state.mode !== 'running') stop();
-        if (ok) byId('notice').textContent = '火情已按后端结果更新；新增火情会优先规划，清除火点才解除该格禁行。';
+        if (ok) byId('notice').textContent = path === '/api/fault' ? '设备故障状态已更新；自动检查到达时才生成取证事件。' : path === '/api/obstacle' ? '障碍已更新，路径已由后端重新规划。' : '火情已按后端结果更新；新增火情会优先规划，清除火点才解除该格禁行。';
         return ok;
       });
+    }
+    function fault(id, scene = state?.scene_id) {
+      if (!state || scene !== state.scene_id || !state.devices.some(d => d.id === id && !d.checked)) return Promise.resolve(false);
+      return editFire('/api/fault', { device_id: id });
     }
     function retryPhoto(scene, id) {
       if (!ready || pending) return Promise.resolve(false);
@@ -439,11 +463,15 @@
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
     byId('toolFire').addEventListener('click', () => {
       if (!ready || pending) return;
-      fireTool = !fireTool; toolHint();
+      fireTool = !fireTool; wallTool = false; toolHint();
+    });
+    byId('toolWall').addEventListener('click', () => {
+      if (!ready || pending) return;
+      wallTool = !wallTool; fireTool = false; toolHint();
     });
     byId('randomFire').addEventListener('click', () => editFire('/api/random-fire', {}));
     byId('map').addEventListener('click', event => {
-      if (!fireTool || !ready || pending) return Promise.resolve(false);
+      if ((!fireTool && !wallTool) || !ready || pending) return Promise.resolve(false);
       const canvas = byId('map'), rect = canvas.getBoundingClientRect();
       const sx = rect.width / canvas.offsetWidth, sy = rect.height / canvas.offsetHeight;
       const cell = mapCell(event.clientX, event.clientY, {
@@ -451,7 +479,7 @@
         width: canvas.clientWidth * sx, height: canvas.clientHeight * sy
       });
       if (!cell) return Promise.resolve(false);
-      return editFire('/api/fire', cell);
+      return editFire(wallTool ? '/api/obstacle' : '/api/fire', cell);
     });
     directions.forEach(button => button.addEventListener('click', () => move(button.dataset.dir)));
     doc.addEventListener('keydown', event => {
@@ -466,7 +494,8 @@
     toolHint();
     controls();
     return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move, setSpeed,
-      fire: (x, y) => editFire('/api/fire', { x, y }) };
+      fire: (x, y) => editFire('/api/fire', { x, y }), fault,
+      obstacle: (x, y) => editFire('/api/obstacle', { x, y }) };
   }
 
   if (typeof module !== 'undefined' && module.exports) module.exports = { validateState, drawMap, createViewer, createController, mapCell };
