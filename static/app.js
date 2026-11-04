@@ -153,13 +153,23 @@
     return { refresh, render, showError };
   }
 
-  function createController(doc, fetchApi, { delayMs = 400, timeoutMs = 8000,
+  function createController(doc, fetchApi, { timeoutMs = 8000,
     setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
     const byId = id => doc.getElementById(id);
     const viewer = createViewer(doc, fetchApi, { bindRefresh: false });
     const directions = [...doc.querySelectorAll('[data-dir]')];
     let state = null, ready = false, epoch = 0, timer = null, automatic = false;
     let queue = Promise.resolve(), pending = 0, starting = null, refreshing = null;
+    const speedDelays = new Map([['0.5', 800], ['1', 400], ['2', 200], ['4', 100]]);
+    let speed = '1', delayMs = 400;
+
+    function setSpeed(value) {
+      const valid = speedDelays.has(value);
+      if (valid) { speed = value; delayMs = speedDelays.get(value); }
+      byId('speed').value = speed;
+      byId('speedHint').textContent = `当前 ${speed}×；每步完成后等待 ${delayMs} 毫秒。切换从下一次等待生效，当前等待保持原定时长。`;
+      return valid;
+    }
 
     function controls() {
       byId('autoControls').disabled = !state;
@@ -180,7 +190,7 @@
       validateState(value);
       viewer.render(value);
       state = value; ready = true;
-      byId('previewNotice').textContent = '已连接 Python 实时状态；自动巡检每步等待响应与绘图完成后，再间隔 400 毫秒推进。';
+      byId('previewNotice').textContent = '已连接 Python 实时状态；自动巡检按所选倍速，在每步响应与绘图完成后安排下一次等待。';
       byId('notice').textContent = message || (value.mode === 'running'
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
         : value.mode === 'complete' ? '巡检已完成，自动循环已停止。' : '状态读取成功，可以操作。');
@@ -289,6 +299,7 @@
     byId('pause').addEventListener('click', () => interrupt('/api/pause'));
     byId('reset').addEventListener('click', () => interrupt('/api/reset'));
     byId('refreshState').addEventListener('click', refresh);
+    byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
     directions.forEach(button => button.addEventListener('click', () => move(button.dataset.dir)));
     doc.addEventListener('keydown', event => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
@@ -298,8 +309,9 @@
       if (!direction || !ready || pending || automatic || state.mode === 'running') return;
       event.preventDefault(); move(direction);
     });
+    setSpeed('1');
     controls();
-    return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move };
+    return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move, setSpeed };
   }
 
   if (typeof module !== 'undefined' && module.exports) module.exports = { validateState, drawMap, createViewer, createController };

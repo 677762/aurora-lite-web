@@ -196,6 +196,27 @@ button:enabled:hover {
   background: #29496a;
 }
 
+#speedControls label {
+  display: block;
+  margin-bottom: 8px;
+}
+
+#speed {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid #758da8;
+  border-radius: 8px;
+  color: #ecf1fb;
+  background: var(--surface-inset);
+  font: inherit;
+  cursor: pointer;
+}
+
+#speedHint {
+  margin-top: 12px;
+}
+
 button.primary,
 button[aria-pressed="true"] {
   border-color: var(--accent);
