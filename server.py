@@ -73,6 +73,7 @@ IMPLEMENTED_PATHS = frozenset({
 })
 
 COMPLETE_MESSAGE = "任务完成：全部设备已巡检，现存火情均已观察。"
+MAX_TRAIL_POINTS = 1000  # D8：轨迹最多保留最新 1000 个位置
 
 
 def _device_order(device) -> int:
@@ -138,6 +139,8 @@ class World:
         self.events: list[dict] = []
         self.event_seq = 0
         self.next_fire_id = 1
+        self.trail: list[list[int]] = [list(START)]
+        self.trail_truncated = False
 
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
@@ -157,6 +160,7 @@ class World:
                 return False, "前方有墙、障碍或火情危险区，不能进入。", None
             self.robot = [target[0], target[1]]
             self.steps += 1
+            self._append_trail_unlocked()
             if self.mode == "complete":
                 self.mode = "paused"
             self.logs.append(f"手动移动到 ({target[0]}, {target[1]})。")
@@ -181,6 +185,8 @@ class World:
             self.events = []
             self.event_seq = 0
             self.next_fire_id = 1
+            self.trail = [list(START)]
+            self.trail_truncated = False
             return True, "场景已重置。", self._snapshot_unlocked()
 
     def start(self) -> tuple[bool, str, dict]:
@@ -225,6 +231,14 @@ class World:
             nxt = self.path[1]
             self.robot = [nxt[0], nxt[1]]
             self.steps += 1
+            self._append_trail_unlocked()
+
+    def _append_trail_unlocked(self) -> None:
+        """真实位移后追加坐标；超过 1000 点时丢弃最旧点并永久标记截断。"""
+        self.trail.append([self.robot[0], self.robot[1]])
+        if len(self.trail) > MAX_TRAIL_POINTS:
+            del self.trail[0]
+            self.trail_truncated = True
 
     def _finish_step_unlocked(self, status: str, message: str) -> tuple[bool, str, dict]:
         if status == "complete":
@@ -606,6 +620,8 @@ class World:
             "path": [list(cell) for cell in self.path],
             "logs": list(self.logs),
             "events": [dict(event) for event in self.events],
+            "trail": [list(cell) for cell in self.trail],
+            "trail_truncated": self.trail_truncated,
         }
 
     def is_walkable(self, x, y) -> bool:
