@@ -1,12 +1,12 @@
 """AURORA Lite：Python 权威状态、HTTP 服务、BFS、手动/自动巡检与火情观察。
 
-职责边界（D1—D5 + C3 静态服务）：
+职责边界（D1—D6 + C3 静态服务）：
 - `World` 保存合同第 3 节的完整初始状态，是所有后续阶段的唯一权威状态源。
 - D2 提供 `is_walkable()` 与 `bfs()`：四邻等权、固定上右下左顺序，只读地图。
 - D3 提供 `move()` 与 `reset()`：手动移动一格、按合同恢复初始场景；reset 不替换锁。
 - D4 提供 `start()`、`pause()`、`step()`：每次 step 最多移动一格，后端无自动计时器。
-- D5 提供 `fire()` 与 `random_fire()`：火情增删、随机新增；未观察火情优先于设备，
-  到达安全四邻格后置 observed 并发一次 photo_required，observed 火格仍禁行。
+- D5 提供 `fire()` 与 `random_fire()`：未观察火情优先，安全邻格观察并产生一次拍照请求。
+- D6 提供 `obstacle()` 与 `fault()`：动态障碍切换与设备故障切换，编辑后即时安全重规划。
 - `GET /api/state` 只读返回原始状态快照。
 - C3 仅公开首页、样式和绘图脚本的固定 GET/HEAD 路径，不公开仓库目录。
 - 所有方法（含 GET/HEAD）共用同一请求体校验：超过 65536 字节返回 413；合法长度的请求体
@@ -69,6 +69,7 @@ IMPLEMENTED_PATHS = frozenset({
     "/api/state", "/api/move", "/api/reset",
     "/api/start", "/api/pause", "/api/step",
     "/api/fire", "/api/random-fire",
+    "/api/obstacle", "/api/fault",
 })
 
 COMPLETE_MESSAGE = "任务完成：全部设备已巡检，现存火情均已观察。"
@@ -471,6 +472,52 @@ class World:
             self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
             self._reselect_after_edit_unlocked()
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
+
+    def obstacle(self, x, y) -> tuple[bool, str, dict | None]:
+        """切换动态障碍；成功后立即在当前 robot 处重选目标与路径。"""
+        with self._lock:
+            if type(x) is not int or type(y) is not int:
+                return False, "障碍坐标必须是整数。", None
+            if not (0 <= x < self.width and 0 <= y < self.height):
+                return False, "障碍坐标超出地图范围。", None
+            cell = (x, y)
+            if cell in {(item[0], item[1]) for item in self.walls}:
+                return False, "固定墙不可编辑。", None
+            existing = next((item for item in self.obstacles
+                             if (item[0], item[1]) == cell), None)
+            if existing is not None:
+                self.obstacles.remove(existing)
+                self.logs.append(f"已移除障碍 ({x}, {y})。")
+                self._reselect_after_edit_unlocked()
+                return True, f"已移除障碍 ({x}, {y})。", self._snapshot_unlocked()
+            if (cell == (self.robot[0], self.robot[1])
+                    or any((device["x"], device["y"]) == cell
+                           for device in self.devices)
+                    or any((fire["x"], fire["y"]) == cell
+                           for fire in self.fires)):
+                return False, "该格不可放置障碍。", None
+            self.obstacles.append([x, y])
+            self.logs.append(f"已添加障碍 ({x}, {y})，自动巡检将重新规划。")
+            self._reselect_after_edit_unlocked()
+            return True, f"已添加障碍 ({x}, {y})。", self._snapshot_unlocked()
+
+    def fault(self, device_id) -> tuple[bool, str, dict | None]:
+        """切换尚未 checked 设备的 fault；不改变目标、路径或事件。"""
+        with self._lock:
+            if not isinstance(device_id, str):
+                return False, "设备编号必须是字符串。", None
+            device = next((item for item in self.devices
+                           if item["id"] == device_id), None)
+            if device is None:
+                return False, "设备不存在。", None
+            if device["checked"]:
+                return False, "该设备已巡检，不能切换故障状态。", None
+            device["fault"] = not device["fault"]
+            if device["fault"]:
+                self.logs.append(f"{device['name']} 已标记为模拟故障。")
+            else:
+                self.logs.append(f"{device['name']} 的模拟故障已恢复。")
+            return True, "设备故障状态已更新。", self._snapshot_unlocked()
 
     def _fire_candidates_unlocked(self) -> list[tuple[int, int]]:
         occupied = {(cell[0], cell[1]) for cell in self.walls}
@@ -892,6 +939,34 @@ class _AuroraHandler(BaseHTTPRequestHandler):
                     self._error(400, "该接口不接受参数，请发送空对象 {}。")
                     return
                 ok, message, state = self.server.world.random_fire()  # type: ignore[attr-defined]
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
+            if path == "/api/obstacle":
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if set(payload) != {"x", "y"}:
+                    self._error(400, "请求必须且只能包含 x、y 字段。")
+                    return
+                ok, message, state = self.server.world.obstacle(  # type: ignore[attr-defined]
+                    payload.get("x"), payload.get("y"))
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
+            if path == "/api/fault":
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if set(payload) != {"device_id"}:
+                    self._error(400, "请求必须且只能包含 device_id 字段。")
+                    return
+                ok, message, state = self.server.world.fault(  # type: ignore[attr-defined]
+                    payload.get("device_id"))
                 if not ok:
                     self._error(400, message)
                     return
