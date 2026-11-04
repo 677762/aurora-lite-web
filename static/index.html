@@ -27,10 +27,10 @@
         <span class="hint">读取 Python 当前快照，同时停止本页自动调度；不会移动机器人。</span>
       </div>
       <noscript><p>请启用 JavaScript 以读取状态和显示地图。</p></noscript>
-      <fieldset class="fire-tools" disabled aria-describedby="mapHint">
+      <fieldset id="fireControls" class="fire-tools" disabled aria-describedby="mapHint">
         <legend>地图操作</legend>
         <button type="button" id="toolFire" aria-pressed="false">放置或清除火情</button>
-        <button type="button" id="toolWall" aria-pressed="false">添加或移除障碍</button>
+        <button type="button" id="toolWall" aria-pressed="false" disabled>障碍编辑（未接入）</button>
         <button type="button" id="randomFire" class="danger">随机火情</button>
       </fieldset>
       <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
@@ -87,9 +87,9 @@
 
       <section class="card" aria-labelledby="photosTitle">
         <h2 id="photosTitle">现场取证照片</h2>
-        <p class="hint">接入后，根据后端观察事件生成二维仿真地图 PNG。观察事件、图片生成与人工确认分别记录。</p>
+        <p class="hint">根据本页新收到的观察事件生成二维仿真 PNG，保存在当前页面，可下载。页面重载或场景重置会清空照片；历史事件不自动补拍。观察、生成 PNG 与人工确认是不同步骤。</p>
         <div id="photos" class="photos">
-          <p class="empty">照片功能未接入。</p>
+          <p class="empty">读取状态后等待新的观察事件。</p>
         </div>
       </section>
 

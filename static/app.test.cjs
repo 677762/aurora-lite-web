@@ -2,7 +2,7 @@
 // Frontend-owned controller regressions. Run: node --test static/app.test.cjs
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createController } = require('./app.js');
+const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
   walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], ...patch });
 const reply = (state, post = true) => ({ ok: true, json: async () => post ? { ok: true, state } : state });
@@ -11,8 +11,13 @@ const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve()
 function setup(fetchApi) {
   const ids = new Map(), keys = {}, timers = new Map(); let seq = 0;
   const ctx = new Proxy({}, { get: (_, key) => key === 'fail' ? undefined : () => {} });
-  const element = () => ({ textContent: '', disabled: false, dataset: {}, hidden: false,
-    addEventListener(type, fn) { this[type] = fn; }, getContext: () => ctx, append() {}, replaceChildren() {} });
+  const element = (tag = 'div') => ({ tag, textContent: '', disabled: false, dataset: {}, hidden: false,
+    children: [], attrs: {}, clientLeft: 1, clientTop: 1, clientWidth: 360, clientHeight: 240, offsetWidth: 362, offsetHeight: 242,
+    setAttribute(key, value) { this.attrs[key] = value; },
+    getBoundingClientRect: () => ({ left: 100, top: 200, width: 362, height: 242 }),
+    toDataURL: () => 'data:image/png;base64,TEST',
+    addEventListener(type, fn) { this[type] = fn; }, getContext: () => ctx,
+    append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
   const dirs = ['up', 'left', 'down', 'right'].map(dir => ({ ...element(), dataset: { dir } }));
   const doc = { getElementById(id) { if (!ids.has(id)) ids.set(id, element()); return ids.get(id); },
     createElement: element, querySelectorAll: () => dirs, addEventListener(type, fn) { keys[type] = fn; } };
@@ -235,4 +240,181 @@ test('invalid speed is rejected; changes after an error never restart a loop', a
   assert.equal(h.doc.getElementById('speed').value, '1');
   await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
   const before = h.calls.length; h.app.setSpeed('4'); assert.equal(h.calls.length, before); assert.equal(h.timers.size, 0);
+});
+const fireEvent = (id = 1, patch = {}) => ({ id, type: 'photo_required', category: 'fire',
+  fire_id: 'F' + id, device_id: null, name: '火情 F' + id, x: 3, y: 1, ...patch });
+const fireState = (patch = {}) => snapshot({ robot: [2, 1], fires: [{ id: 'F1', x: 3, y: 1, observed: true }],
+  events: [fireEvent()], ...patch });
+const photos = h => h.doc.getElementById('photos').children.filter(item => item.tag === 'figure');
+const photoText = item => item.children.find(child => child.tag === 'figcaption').textContent;
+const retryButton = item => item.children.find(child => child.tag === 'button');
+
+test('scaled map coordinates exclude borders and outside points without clamping', () => {
+  const rect = { left: 101, top: 201, width: 360, height: 240 };
+  assert.deepEqual(mapCell(101, 201, rect), { x: 0, y: 0 });
+  assert.deepEqual(mapCell(460.99, 440.99, rect), { x: 17, y: 11 });
+  for (const [x, y] of [[100, 201], [461, 201], [101, 441], [NaN, 201], [101, Infinity]]) {
+    assert.equal(mapCell(x, y, rect), null);
+  }
+  assert.equal(mapCell(101, 201, { ...rect, width: 0 }), null);
+});
+
+test('fire tool is opt-in; pointer conversion and random fire send exact queued API bodies', async () => {
+  const h = setup(async path => reply(snapshot(), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  const canvas = h.doc.getElementById('map');
+  await canvas.click({ clientX: 171, clientY: 251 });
+  assert.equal(h.calls.length, 1);
+  h.doc.getElementById('toolFire').click();
+  assert.equal(h.doc.getElementById('toolFire').attrs['aria-pressed'], 'true');
+  await canvas.click({ clientX: 171, clientY: 251 }); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/fire');
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), { x: 3, y: 2 });
+  await canvas.click({ clientX: 100, clientY: 250 }); await flush();
+  assert.equal(h.calls.length, 2);
+  await h.doc.getElementById('randomFire').click(); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/random-fire');
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {});
+  assert.equal(h.doc.getElementById('toolWall').disabled, true);
+  assert.match(h.doc.getElementById('mapHint').textContent, /放置.*清除/);
+});
+
+test('illegal fire edits reconcile the real state, show the backend reason and stop scheduling', async () => {
+  const h = setup(async path => path === '/api/fire'
+    ? { ok: false, status: 400, json: async () => ({ ok: false, message: '不能占用设备格' }) }
+    : reply(snapshot({ mode: 'running' }), path !== '/api/state'));
+  await h.app.refresh(); await flush(); await h.app.start(); await flush();
+  assert.equal(await h.app.fire(3, 2), false); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/state'); assert.equal(h.timers.size, 0);
+  assert.match(h.doc.getElementById('notice').textContent, /不能占用设备格/);
+});
+
+test('slow fire edit and automatic step share a queue; a paused edit invalidates the waiting step', async () => {
+  const edit = deferred();
+  const h = setup(async path => path === '/api/fire' ? edit.promise
+    : reply(snapshot({ mode: path === '/api/start' ? 'running' : 'idle' }), path !== '/api/state'));
+  await h.app.refresh(); await flush(); await h.app.start(); await flush();
+  const editing = h.app.fire(3, 2); await flush(); await h.tick();
+  assert.equal(h.calls.at(-1)[0], '/api/fire');
+  edit.resolve(reply(snapshot({ mode: 'paused' }))); await editing; await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/step').length, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test('historical events never auto-capture; new IDs capture once with safe text and PNG download', async () => {
+  let value = fireState();
+  const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 0);
+  value = fireState({ events: [fireEvent(), fireEvent(2, { name: '<img onerror=evil>' })] });
+  await h.app.refresh(); await flush();
+  assert.equal(photos(h).length, 1); const figure = photos(h)[0];
+  assert.match(photoText(figure), /<img onerror=evil>/);
+  assert.match(photoText(figure), /场景 1.*事件 2/);
+  const link = figure.children.find(child => child.tag === 'a');
+  assert.equal(link.href, 'data:image/png;base64,TEST');
+  assert.equal(link.download, 'aurora-scene-1-fire-event-2.png');
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
+  assert.equal(h.calls.every(([p]) => p === '/api/state'), true);
+});
+
+test('a new scene clears photos and establishes a fresh history baseline before reusing event IDs', async () => {
+  let value = snapshot(); const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush(); value = fireState(); await h.app.refresh(); await flush();
+  assert.equal(photos(h).length, 1);
+  value = fireState({ scene_id: 2 }); await h.app.refresh(); await flush(); assert.equal(photos(h).length, 0);
+  value = fireState({ scene_id: 2, events: [fireEvent(), fireEvent(2)] });
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
+  assert.match(photoText(photos(h)[0]), /场景 2.*事件 2/);
+});
+
+for (const badPNG of ['throw', 'data:,', 'data:image/jpeg;base64,TEST']) {
+  test('PNG failure ' + badPNG + ' stops the loop and retries the saved snapshot only on explicit request', async () => {
+    const h = setup(async path => path === '/api/state' ? reply(snapshot(), false)
+      : reply(path === '/api/start' ? snapshot({ mode: 'running' })
+        : fireState({ mode: path === '/api/step' ? 'running' : 'paused', robot: path === '/api/move' ? [8, 1] : [2, 1] })));
+    await h.app.refresh(); await flush();
+    const original = h.doc.createElement; let captures = 0, failing = true;
+    const robotPositions = [];
+    h.doc.createElement = tag => {
+      const item = original(tag);
+      if (tag === 'canvas') {
+        item.getContext = () => new Proxy({}, { get: (_, key) => key === 'arc'
+          ? (x, y) => robotPositions.push([x, y]) : () => {} });
+        item.toDataURL = () => { captures++; if (failing) {
+          if (badPNG === 'throw') throw new Error('PNG encoder failed'); return badPNG;
+        } return 'data:image/png;base64,RETRY'; };
+      }
+      return item;
+    };
+    await h.app.start(); await flush(); await h.tick();
+    assert.equal(h.timers.size, 0); assert.equal(captures, 1);
+    assert.match(h.doc.getElementById('notice').textContent, /照片生成失败/);
+    assert.match(photoText(photos(h)[0]), /失败/);
+    assert.equal(photos(h)[0].children.some(child => child.tag === 'a'), false);
+    // Same-scene GET still contains the event, but must never auto-retry it.
+    await h.app.pause(); await flush();
+    assert.equal(captures, 1); failing = false;
+    // A later authoritative response moves the robot; retry must retain the
+    // discovery image, rather than photographing the latest display.
+    await h.app.move('right'); await flush();
+    assert.deepEqual(robotPositions.at(-1), [340, 66]);
+    const old = photos(h)[0]; await retryButton(old).click(); await flush();
+    assert.equal(captures, 2); assert.equal(photos(h).length, 1);
+    assert.equal(photos(h)[0].children.find(child => child.tag === 'a').href, 'data:image/png;base64,RETRY');
+    assert.equal(h.calls.some(([p]) => /photo|ack/.test(p)), false);
+    assert.deepEqual(robotPositions.at(-1), [100, 66]);
+  });
+}
+
+test('pause ignores a late step screenshot; the authoritative pause response captures its new event once', async () => {
+  const step = deferred();
+  const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : path === '/api/step' ? step.promise
+    : reply(path === '/api/start' ? snapshot({ mode: 'running' }) : fireState({ mode: 'paused' })));
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
+  const paused = h.app.pause(); step.resolve(reply(fireState({ mode: 'running' })));
+  await paused; await flush(); assert.equal(photos(h).length, 1); assert.equal(h.timers.size, 0);
+});
+
+test('reset during a late step cannot retain or capture the old event in the new scene', async () => {
+  const step = deferred();
+  const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : path === '/api/step' ? step.promise
+    : reply(snapshot({ mode: path === '/api/start' ? 'running' : 'idle', scene_id: path === '/api/reset' ? 2 : 1 })));
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
+  const reset = h.app.reset(); step.resolve(reply(fireState({ mode: 'running' })));
+  await reset; await flush(); assert.equal(photos(h).length, 0); assert.equal(h.timers.size, 0);
+});
+
+test('a detached retry control cannot photograph an old scene after reset', async () => {
+  let value = snapshot(); const h = setup(async path => path === '/api/reset'
+    ? reply(snapshot({ scene_id: 2 })) : reply(value, false));
+  await h.app.refresh(); await flush();
+  const original = h.doc.createElement; let captures = 0;
+  h.doc.createElement = tag => {
+    const item = original(tag);
+    if (tag === 'canvas') item.toDataURL = () => { captures++; throw new Error('encoder'); };
+    return item;
+  };
+  value = fireState(); await h.app.refresh(); await flush();
+  const oldRetry = retryButton(photos(h)[0]); assert.equal(captures, 1);
+  await h.app.reset(); await flush(); await oldRetry.click(); await flush();
+  assert.equal(captures, 1); assert.equal(photos(h).length, 0);
+});
+
+test('new fire and device events are processed in ID order, and observed wording never claims PNG completion', async () => {
+  let value = snapshot(); const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush();
+  value = fireState({ events: [fireEvent(), fireEvent(2, { category: 'device', fire_id: null, device_id: 'D1', name: '故障设备' })] });
+  await h.app.refresh(); await flush();
+  assert.deepEqual(photos(h).map(p => p.dataset.eventId), ['2', '1']);
+  assert.match(h.doc.getElementById('fireAlert').textContent, /已观察/);
+  assert.doesNotMatch(h.doc.getElementById('fireAlert').textContent, /已拍照/);
+});
+
+test('malformed event IDs/categories/coordinates cannot generate evidence or replace valid state', async () => {
+  let value = snapshot(); const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush();
+  for (const patch of [{ id: 0 }, { category: 'bogus' }, { x: 18 }, { fire_id: null }, { device_id: 'D1' }]) {
+    value = fireState({ events: [fireEvent(1, patch)] });
+    assert.equal(await h.app.refresh(), false); await flush(); assert.equal(photos(h).length, 0);
+  }
 });

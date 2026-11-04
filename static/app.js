@@ -8,6 +8,21 @@
   const point = value => Array.isArray(value) && value.length === 2 &&
     integer(value[0]) && value[0] < 18 && integer(value[1]) && value[1] < 12;
 
+  function photoEvent(event) {
+    return object(event) && integer(event.id) && event.id > 0 && event.type === 'photo_required' &&
+      typeof event.name === 'string' && point([event.x, event.y]) &&
+      ((event.category === 'fire' && typeof event.fire_id === 'string' && event.device_id === null) ||
+       (event.category === 'device' && typeof event.device_id === 'string' && event.fire_id === null));
+  }
+
+  // The caller supplies the Canvas content rectangle, excluding its border.
+  function mapCell(clientX, clientY, rect) {
+    if (![clientX, clientY, rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) ||
+        rect.width <= 0 || rect.height <= 0) return null;
+    const x = (clientX - rect.left) / rect.width, y = (clientY - rect.top) / rect.height;
+    return x >= 0 && x < 1 && y >= 0 && y < 1 ? { x: Math.floor(x * 18), y: Math.floor(y * 12) } : null;
+  }
+
   function validateState(state) {
     const valid = object(state) && state.width === 18 && state.height === 12 &&
       integer(state.scene_id) && integer(state.steps) && point(state.robot) &&
@@ -20,7 +35,8 @@
         typeof item.id === 'string' && point([item.x, item.y]) && typeof item.observed === 'boolean') &&
       ((state.target === null && state.target_kind === null) ||
         (typeof state.target === 'string' && ['device', 'fire'].includes(state.target_kind))) &&
-      Array.isArray(state.logs) && Array.isArray(state.events);
+      Array.isArray(state.logs) && Array.isArray(state.events) && state.events.every((event, index) =>
+        photoEvent(event) && (index === 0 || state.events[index - 1].id < event.id));
     if (!valid) throw new Error('后端状态格式不正确');
     return state;
   }
@@ -153,12 +169,95 @@
     return { refresh, render, showError };
   }
 
+  function createPhotoGallery(doc, onRetry) {
+    const container = doc.getElementById('photos');
+    const records = new Map();
+    let scene = null, lastId = 0;
+
+    function render() {
+      const figures = [...records.values()].reverse().map(record => {
+        const figure = doc.createElement('figure');
+        figure.dataset.eventId = String(record.event.id);
+        const caption = doc.createElement('figcaption');
+        const event = record.event;
+        caption.textContent = `${event.name} · 场景 ${scene} / 事件 ${event.id} · 目标 (${event.x}, ${event.y}) · ` +
+          `机器人 (${record.snapshot.robot.join(', ')})。发现事件时的二维仿真快照。`;
+        if (record.png) {
+          const image = doc.createElement('img'); image.src = record.png;
+          image.alt = `${event.name}的二维仿真场景，场景 ${scene}，事件 ${event.id}`;
+          image.width = 720; image.height = 480;
+          const link = doc.createElement('a'); link.href = record.png;
+          link.download = `aurora-scene-${scene}-${event.category}-event-${event.id}.png`;
+          link.textContent = '下载 PNG 照片';
+          figure.append(image, caption, link);
+        } else {
+          caption.textContent += ' 照片生成失败：' + record.error + '。重试使用保留的同一快照。';
+          const retry = doc.createElement('button'); retry.type = 'button'; retry.textContent = '重试生成 PNG';
+          const retryScene = scene;
+          retry.addEventListener('click', () => onRetry(retryScene, event.id));
+          figure.append(caption, retry);
+        }
+        return figure;
+      });
+      if (!figures.length) {
+        const empty = doc.createElement('p'); empty.className = 'empty';
+        empty.textContent = '暂无本页生成的照片。历史事件不会自动补拍；新观察事件到达后生成 PNG。';
+        figures.push(empty);
+      }
+      container.replaceChildren(...figures);
+    }
+    function capture(record) {
+      try {
+        // Use an isolated real-state surface, so display overlays cannot enter evidence.
+        const buffer = doc.createElement('canvas'); buffer.width = 720; buffer.height = 480;
+        const ctx = buffer.getContext('2d');
+        if (!ctx) throw new Error('浏览器无法绘制照片');
+        drawMap(ctx, record.snapshot);
+        const png = buffer.toDataURL('image/png');
+        if (typeof png !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(png)) {
+          throw new Error('浏览器未生成有效 PNG');
+        }
+        record.png = png; record.error = '';
+        return true;
+      } catch (error) {
+        record.error = error.message || '无法导出图片';
+        return false;
+      }
+    }
+    function accept(state) {
+      if (state.scene_id !== scene) {
+        scene = state.scene_id; records.clear();
+        lastId = state.events.at(-1)?.id || 0;
+        render(); return true;
+      }
+      let success = true, changed = false;
+      for (const event of state.events) {
+        if (event.id <= lastId) continue;
+        lastId = event.id;
+        // Freeze the actual discovery snapshot for explicit retries, even after movement.
+        const record = { event: { ...event }, snapshot: JSON.parse(JSON.stringify(state)), png: '', error: '' };
+        records.set(event.id, record); changed = true;
+        if (!capture(record)) success = false;
+      }
+      if (changed) render();
+      return success;
+    }
+    function retry(expectedScene, id) {
+      const record = records.get(id);
+      if (expectedScene !== scene || !record || record.png) return false;
+      const success = capture(record); render(); return success;
+    }
+    return { accept, retry };
+  }
+
   function createController(doc, fetchApi, { timeoutMs = 8000,
     setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
     const byId = id => doc.getElementById(id);
     const viewer = createViewer(doc, fetchApi, { bindRefresh: false });
+    const gallery = createPhotoGallery(doc, retryPhoto);
     const directions = [...doc.querySelectorAll('[data-dir]')];
     let state = null, ready = false, epoch = 0, timer = null, automatic = false;
+    let fireTool = false;
     let queue = Promise.resolve(), pending = 0, starting = null, refreshing = null;
     const speedDelays = new Map([['0.5', 800], ['1', 400], ['2', 200], ['4', 100]]);
     let speed = '1', delayMs = 400;
@@ -179,6 +278,14 @@
       byId('pause').disabled = !state;
       byId('reset').disabled = !state;
       byId('refreshState').disabled = pending > 0;
+      byId('fireControls').disabled = !ready || pending > 0;
+      // Dynamic obstacle editing belongs to C7, after its backend stage.
+      byId('toolWall').disabled = true;
+    }
+    function toolHint() {
+      byId('toolFire').setAttribute('aria-pressed', String(fireTool));
+      if (state) byId('mapHint').textContent = `18 列 × 12 行 · 场景 ${state.scene_id} · ` +
+        (fireTool ? '点击地图放置或清除火情；火格始终禁行。' : '点击“放置或清除火情”后可编辑地图。');
     }
     function stop() {
       epoch++; automatic = false;
@@ -190,10 +297,20 @@
       validateState(value);
       viewer.render(value);
       state = value; ready = true;
+      toolHint();
+      byId('fireAlert').textContent = value.fires.length
+        ? `火情报警：当前 ${value.fires.length} 处火点，${value.fires.filter(fire => fire.observed).length} 处已观察。` +
+          '观察事件不代表照片已生成；请在照片区域查看 PNG 结果。所有火格仍禁止进入。' : '';
       byId('previewNotice').textContent = '已连接 Python 实时状态；自动巡检按所选倍速，在每步响应与绘图完成后安排下一次等待。';
       byId('notice').textContent = message || (value.mode === 'running'
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
         : value.mode === 'complete' ? '巡检已完成，自动循环已停止。' : '状态读取成功，可以操作。');
+      if (!gallery.accept(value)) {
+        stop();
+        byId('notice').textContent = '照片生成失败，自动循环已停止。请在照片区域重试生成 PNG。';
+        return false;
+      }
+      return true;
     }
     async function request(path, body, token) {
       // A slow mutation is not abandoned: pause/reset must wait for its reply.
@@ -232,8 +349,7 @@
           apply(value, '场景已变化，已刷新实际状态；自动循环保持停止。');
           return false;
         }
-        apply(value);
-        return true;
+        return apply(value);
       } catch (error) {
         if (token !== epoch) return false;
         const failedEpoch = stop(); ready = false;
@@ -259,7 +375,7 @@
       timer = setTimer(() => {
         timer = null;
         enqueue(async () => {
-          if (token !== epoch || !automatic) return false;
+          if (token !== epoch || !automatic || state?.mode !== 'running') return false;
           const ok = await perform('/api/step', {}, token);
           if (ok) schedule(token);
           return ok;
@@ -288,6 +404,27 @@
       const token = epoch;
       return enqueue(() => perform('/api/move', { direction }, token));
     }
+    function editFire(path, body) {
+      if (!ready || pending) return Promise.resolve(false);
+      const token = epoch;
+      return enqueue(async () => {
+        const ok = await perform(path, body, token);
+        if (ok && state.mode !== 'running') stop();
+        if (ok) byId('notice').textContent = '火情已按后端结果更新；新增火情会优先规划，清除火点才解除该格禁行。';
+        return ok;
+      });
+    }
+    function retryPhoto(scene, id) {
+      if (!ready || pending) return Promise.resolve(false);
+      const token = epoch;
+      return enqueue(() => {
+        if (token !== epoch || scene !== state.scene_id) return false;
+        const ok = gallery.retry(scene, id);
+        byId('notice').textContent = ok ? 'PNG 已生成，可以下载；自动巡检不会因重试而启动。'
+          : '照片生成失败或已失效，请查看照片区域。';
+        return ok;
+      });
+    }
     function refresh() {
       if (refreshing) return refreshing;
       const token = stop();
@@ -300,6 +437,22 @@
     byId('reset').addEventListener('click', () => interrupt('/api/reset'));
     byId('refreshState').addEventListener('click', refresh);
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
+    byId('toolFire').addEventListener('click', () => {
+      if (!ready || pending) return;
+      fireTool = !fireTool; toolHint();
+    });
+    byId('randomFire').addEventListener('click', () => editFire('/api/random-fire', {}));
+    byId('map').addEventListener('click', event => {
+      if (!fireTool || !ready || pending) return Promise.resolve(false);
+      const canvas = byId('map'), rect = canvas.getBoundingClientRect();
+      const sx = rect.width / canvas.offsetWidth, sy = rect.height / canvas.offsetHeight;
+      const cell = mapCell(event.clientX, event.clientY, {
+        left: rect.left + canvas.clientLeft * sx, top: rect.top + canvas.clientTop * sy,
+        width: canvas.clientWidth * sx, height: canvas.clientHeight * sy
+      });
+      if (!cell) return Promise.resolve(false);
+      return editFire('/api/fire', cell);
+    });
     directions.forEach(button => button.addEventListener('click', () => move(button.dataset.dir)));
     doc.addEventListener('keydown', event => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
@@ -310,10 +463,12 @@
       event.preventDefault(); move(direction);
     });
     setSpeed('1');
+    toolHint();
     controls();
-    return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move, setSpeed };
+    return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move, setSpeed,
+      fire: (x, y) => editFire('/api/fire', { x, y }) };
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { validateState, drawMap, createViewer, createController };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { validateState, drawMap, createViewer, createController, mapCell };
   if (typeof document !== 'undefined') createController(document, window.fetch.bind(window)).refresh();
 }());
