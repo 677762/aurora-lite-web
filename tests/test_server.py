@@ -49,6 +49,8 @@ EXPECTED_STATE = {
     "path": [],
     "logs": [],
     "events": [],
+    "trail": [[1, 1]],
+    "trail_truncated": False,
 }
 
 
