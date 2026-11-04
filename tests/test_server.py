@@ -208,8 +208,8 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["ok"], False)
 
     def test_future_post_endpoints_return_404(self):
-        # D4 已实现 start/pause/step；火情、障碍、故障与案件接口仍属未实现路径。
-        for path in ("/api/fire", "/api/random-fire", "/api/obstacle", "/api/fault",
+        # D5 已实现 /api/fire 与 /api/random-fire；其余编辑与案件接口仍未实现。
+        for path in ("/api/obstacle", "/api/fault",
                      "/api/photo/complete", "/api/fire/ack"):
             status, _, body = self.post(path, {})
             self.assertEqual(status, 404, path)
