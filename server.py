@@ -141,6 +141,7 @@ class World:
         self.next_fire_id = 1
         self.trail: list[list[int]] = [list(START)]
         self.trail_truncated = False
+        self.replans = 0
 
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
@@ -187,6 +188,7 @@ class World:
             self.next_fire_id = 1
             self.trail = [list(START)]
             self.trail_truncated = False
+            self.replans = 0
             return True, "场景已重置。", self._snapshot_unlocked()
 
     def start(self) -> tuple[bool, str, dict]:
@@ -459,17 +461,19 @@ class World:
             existing = next((fire for fire in self.fires
                              if fire["x"] == x and fire["y"] == y), None)
             if existing is not None:
+                before_plan = self._plan_signature_unlocked()
                 self.fires.remove(existing)
                 self.logs.append(f"火情 {existing['id']} 已清除。")
-                self._reselect_after_edit_unlocked()
+                self._reselect_after_edit_unlocked(before_plan)
                 return True, f"已清除火情 {existing['id']}。", self._snapshot_unlocked()
             if not self._can_place_fire_unlocked((x, y)):
                 return False, "该格不可放置火点。", None
+            before_plan = self._plan_signature_unlocked()
             fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
             self.next_fire_id += 1
             self.fires.append(fire)
             self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
-            self._reselect_after_edit_unlocked()
+            self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
     def random_fire(self, rng=None) -> tuple[bool, str, dict | None]:
@@ -480,11 +484,12 @@ class World:
                 return False, "没有可新增火点的空闲格。", None
             chooser = rng if rng is not None else random
             x, y = chooser.choice(candidates)
+            before_plan = self._plan_signature_unlocked()
             fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
             self.next_fire_id += 1
             self.fires.append(fire)
             self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
-            self._reselect_after_edit_unlocked()
+            self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
     def obstacle(self, x, y) -> tuple[bool, str, dict | None]:
@@ -500,9 +505,10 @@ class World:
             existing = next((item for item in self.obstacles
                              if (item[0], item[1]) == cell), None)
             if existing is not None:
+                before_plan = self._plan_signature_unlocked()
                 self.obstacles.remove(existing)
                 self.logs.append(f"已移除障碍 ({x}, {y})。")
-                self._reselect_after_edit_unlocked()
+                self._reselect_after_edit_unlocked(before_plan)
                 return True, f"已移除障碍 ({x}, {y})。", self._snapshot_unlocked()
             if (cell == (self.robot[0], self.robot[1])
                     or any((device["x"], device["y"]) == cell
@@ -510,9 +516,10 @@ class World:
                     or any((fire["x"], fire["y"]) == cell
                            for fire in self.fires)):
                 return False, "该格不可放置障碍。", None
+            before_plan = self._plan_signature_unlocked()
             self.obstacles.append([x, y])
             self.logs.append(f"已添加障碍 ({x}, {y})，自动巡检将重新规划。")
-            self._reselect_after_edit_unlocked()
+            self._reselect_after_edit_unlocked(before_plan)
             return True, f"已添加障碍 ({x}, {y})。", self._snapshot_unlocked()
 
     def fault(self, device_id) -> tuple[bool, str, dict | None]:
@@ -545,10 +552,16 @@ class World:
     def _can_place_fire_unlocked(self, cell) -> bool:
         return cell in self._fire_candidates_unlocked()
 
-    def _reselect_after_edit_unlocked(self) -> None:
-        """编辑成功后立即在当前 robot 处重选目标；按合同转换模式。"""
+    def _plan_signature_unlocked(self):
+        """(target_kind, target, path 深复制)，用于 replans 精确比较。"""
+        return (self.target_kind, self.target, [list(cell) for cell in self.path])
+
+    def _reselect_after_edit_unlocked(self, before_plan) -> None:
+        """编辑成功后立即重选目标；计划三元组实际改变时 replans 恰好 +1。"""
         previous_mode = self.mode
         status = self._plan_next_unlocked()
+        if self._plan_signature_unlocked() != before_plan:
+            self.replans += 1
         if status == "complete":
             return
         if previous_mode == "running":
@@ -602,6 +615,21 @@ class World:
             return
         self.path = []
 
+    def _metrics_unlocked(self) -> dict:
+        """从权威状态派生 metrics；只有 replans 是累计值。"""
+        total = len(self.devices)
+        checked = sum(1 for device in self.devices if device["checked"])
+        completion = 100 if total == 0 else round(100 * checked / total)
+        return {
+            "steps": self.steps,
+            "devices_checked": checked,
+            "devices_total": total,
+            "completion_pct": completion,
+            "fires_active": len(self.fires),
+            "fire_photos_requested": sum(1 for fire in self.fires if fire["observed"]),
+            "replans": self.replans,
+        }
+
     def _snapshot_unlocked(self) -> dict:
         """调用方需持有锁；返回与内部状态无共享引用的深复制。"""
         return {
@@ -622,6 +650,7 @@ class World:
             "events": [dict(event) for event in self.events],
             "trail": [list(cell) for cell in self.trail],
             "trail_truncated": self.trail_truncated,
+            "metrics": self._metrics_unlocked(),
         }
 
     def is_walkable(self, x, y) -> bool:
