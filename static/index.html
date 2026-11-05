@@ -124,7 +124,16 @@
 
       <section class="card" id="metrics" aria-labelledby="metricsTitle">
         <h2 id="metricsTitle">巡检指标</h2>
-        <p class="empty">指标未接入。接入后展示后端记录的步数、设备完成率、火点和重规划次数。</p>
+        <p id="metricsStatus" class="hint">正在等待有效的后端指标…</p>
+        <dl class="stats metrics-grid" aria-describedby="metricsStatus metricsHint">
+          <div><dt>移动步数</dt><dd id="metricSteps">—</dd></div>
+          <div><dt>已巡检设备 / 总数</dt><dd id="metricDevices">—</dd></div>
+          <div><dt>设备完成率</dt><dd id="metricCompletion">—</dd></div>
+          <div><dt>当前火点（含已观察）</dt><dd id="metricFires">—</dd></div>
+          <div class="metric-wide"><dt>当前火点的拍照请求数（已观察）</dt><dd id="metricPhotoRequests">—</dd></div>
+          <div class="metric-wide"><dt>地图变化触发的重规划次数</dt><dd id="metricReplans">—</dd></div>
+        </dl>
+        <p id="metricsHint" class="hint">指标由后端记录，刷新和回放不增加计数。拍照请求数统计当前已观察火点，不代表 PNG 生成成功；清除对应火点后会减少。重置场景后重新统计。</p>
       </section>
 
       <section class="card" id="incidents" aria-labelledby="incidentsTitle">

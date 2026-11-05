@@ -3,8 +3,18 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
-const snapshot = (patch = {}) => ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+const snapshot = (patch = {}) => {
+  const value = ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
   walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], trail: [[1,1]], trail_truncated: false, ...patch });
+  // Simulated server fixtures; production renders the supplied metrics verbatim.
+  if (!Object.hasOwn(patch, 'metrics')) value.metrics = {
+    steps: value.steps, devices_checked: value.devices.filter(d => d.checked).length,
+    devices_total: value.devices.length,
+    completion_pct: value.devices.length ? Math.round(100 * value.devices.filter(d => d.checked).length / value.devices.length) : 100,
+    fires_active: value.fires.length, fire_photos_requested: value.fires.filter(f => f.observed).length, replans: 0
+  };
+  return value;
+};
 const reply = (state, post = true) => ({ ok: true, json: async () => post ? { ok: true, state } : state });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
@@ -522,4 +532,90 @@ test('C8 canceled playback callback cannot advance after immediate resume', asyn
   assert.equal([...h.timers.values()].filter(t => t.ms === 300).length, 1);
   await h.tick(300);
   assert.equal(h.doc.getElementById('replaySeek').value, '1');
+});
+
+const metricText = h => ['metricSteps', 'metricDevices', 'metricCompletion', 'metricFires',
+  'metricPhotoRequests', 'metricReplans'].map(id => h.doc.getElementById(id).textContent);
+
+test('C9 displays every backend metric verbatim, including Python rounding and large counters', async () => {
+  const value = snapshot({ steps: 23, metrics: { steps: 23, devices_checked: 1, devices_total: 8,
+    completion_pct: 12, fires_active: 3, fire_photos_requested: 2, replans: 9007199254740991 } });
+  const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush();
+  assert.deepEqual(metricText(h), ['23', '1 / 8', '12%', '3', '2', '9007199254740991']);
+  assert.equal(h.doc.getElementById('checked').textContent, '1 / 8');
+  assert.equal(h.doc.getElementById('fireCount').textContent, '3');
+});
+
+test('C9 all malformed metrics fail closed, preserve last display and recover without fake zeros', async () => {
+  const good = replayState(); let value = good;
+  const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush(); const expected = metricText(h);
+  const invalid = [undefined, null, [], {}, { ...good.metrics, completion_pct: 101 },
+    { ...good.metrics, devices_checked: 1 }, { ...good.metrics, fire_photos_requested: 1 },
+    { ...good.metrics, steps: 3 }];
+  for (const key of Object.keys(good.metrics)) for (const bad of [undefined, -1, 1.5, '0', false, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    invalid.push({ ...good.metrics, [key]: bad });
+  }
+  for (const metrics of invalid) {
+    value = { ...good, metrics }; assert.equal(await h.app.refresh(), false); await flush();
+    assert.deepEqual(metricText(h), expected);
+    assert.match(h.doc.getElementById('metricsStatus').textContent, /可能已过期/);
+    assert.equal(h.doc.getElementById('manualControls').disabled, true);
+  }
+  value = good; assert.equal(await h.app.refresh(), true); await flush();
+  assert.doesNotMatch(h.doc.getElementById('metricsStatus').textContent, /过期/);
+  assert.equal(h.doc.getElementById('manualControls').disabled, false);
+});
+
+test('C9 missing initial metrics renders no counters and disables mutation controls', async () => {
+  const h = setup(async () => reply(snapshot({ metrics: undefined }), false));
+  assert.equal(await h.app.refresh(), false); await flush();
+  assert.deepEqual(metricText(h), ['', '', '', '', '', '']);
+  assert.match(h.doc.getElementById('metricsStatus').textContent, /尚无有效指标/);
+  assert.equal(h.doc.getElementById('start').disabled, true);
+});
+
+test('C9 refresh, replay, seeking and polls do not accumulate or rewind metrics', async () => {
+  const value = replayState(), before = JSON.stringify(value);
+  const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush(); const expected = metricText(h);
+  h.app.playReplay(); await h.tick(300); h.app.seekReplay(0); await h.tick(1000);
+  await h.app.refresh(); await flush();
+  assert.deepEqual(metricText(h), expected); assert.equal(JSON.stringify(value), before);
+  assert.ok(h.calls.every(([path, options]) => path === '/api/state' && !options.method));
+  h.app.exitReplay();
+});
+
+test('C9 metric-only business change exits replay and renders the new snapshot', async () => {
+  let value = replayState(); const h = setup(async () => reply(value, false));
+  await h.app.refresh(); await flush(); h.app.playReplay();
+  value = { ...value, metrics: { ...value.metrics, replans: 4 } };
+  await h.tick(1000);
+  assert.equal(h.doc.getElementById('replayExit').disabled, true);
+  assert.equal(h.doc.getElementById('metricReplans').textContent, '4');
+});
+
+test('C9 POST edit/step/reset snapshots update metrics; PNG failure cannot alter photo request count', async () => {
+  let value = snapshot(); const h = setup(async path => reply(value, path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  value = fireState({ metrics: { steps: 0, devices_checked: 0, devices_total: 4,
+    completion_pct: 0, fires_active: 1, fire_photos_requested: 1, replans: 2 } });
+  const original = h.doc.createElement;
+  h.doc.createElement = tag => { const e = original(tag); if (tag === 'canvas') e.toDataURL = () => { throw Error('PNG failed'); }; return e; };
+  await h.app.fire(3, 1); await flush();
+  assert.deepEqual(metricText(h), ['0', '0 / 4', '0%', '1', '1', '2']);
+  assert.match(photos(h)[0].children[0].textContent, /照片生成失败/);
+  value = snapshot({ metrics: { ...value.metrics, fires_active: 0, fire_photos_requested: 0, replans: 3 } });
+  await h.app.fire(3, 1); await flush();
+  assert.deepEqual(metricText(h), ['0', '0 / 4', '0%', '0', '0', '3']);
+  value = snapshot({ mode: 'running' }); await h.app.start(); await flush();
+  value = snapshot({ mode: 'complete', steps: 32, metrics: { steps: 32, devices_checked: 4, devices_total: 4,
+    completion_pct: 100, fires_active: 0, fire_photos_requested: 0, replans: 3 } });
+  await h.tick(); assert.deepEqual(metricText(h), ['32', '4 / 4', '100%', '0', '0', '3']);
+  value = snapshot({ scene_id: 2, metrics: { steps: 0, devices_checked: 0, devices_total: 4,
+    completion_pct: 0, fires_active: 0, fire_photos_requested: 0, replans: 0 } });
+  await h.app.reset(); await flush();
+  assert.deepEqual(metricText(h), ['0', '0 / 4', '0%', '0', '0', '0']);
+  assert.match(h.doc.getElementById('metricsStatus').textContent, /场景 2/);
 });

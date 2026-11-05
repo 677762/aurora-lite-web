@@ -6,7 +6,9 @@ const { validateState, drawMap, createViewer } = require('../static/app.js');
 function state() {
   return { scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
     walls: [[8, 2]], obstacles: [], fires: [], path: [], target: null, target_kind: null,
-    devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [], trail: [[1,1]], trail_truncated: false };
+    devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [], trail: [[1,1]], trail_truncated: false,
+    metrics: { steps: 0, devices_checked: 0, devices_total: 1, completion_pct: 0,
+      fires_active: 0, fire_photos_requested: 0, replans: 0 } };
 }
 function context() {
   const calls = [];
@@ -34,7 +36,7 @@ const response = value => ({ ok: true, json: async () => value });
 
 test('validates contract snapshots, tolerates future fields and rejects malformed coordinates/counts', () => {
   assert.equal(validateState(state()).width, 18);
-  assert.equal(validateState({ ...state(), metrics: {} }).width, 18);
+  assert.equal(validateState({ ...state(), future_field: {} }).width, 18);
   for (const patch of [null, { width: 19 }, { robot: [18, 1] }, { robot: [1.5, 1] },
     { steps: -1 }, { steps: '1' }, { mode: '__proto__' }, { walls: [[0, 12]] },
     { devices: [{}] }, { fires: [{ id: 'F1', x: 1, y: 1, observed: 'yes' }] },
@@ -57,6 +59,7 @@ test('reads only GET state and renders safe text, real counts and fire visibilit
   const doc = documentMock(), value = state(), requests = [];
   value.devices[0].name = '<img src=x onerror=alert(1)>'; value.devices[0].checked = true;
   value.fires = [{ id: 'F1', x: 6, y: 6, observed: true }]; value.steps = 7;
+  value.metrics = { steps: 7, devices_checked: 1, devices_total: 1, completion_pct: 100, fires_active: 1, fire_photos_requested: 1, replans: 0 };
   const viewer = createViewer(doc, async (...args) => { requests.push(args); return response(value); });
   assert.equal(await viewer.refresh(), true);
   assert.equal(requests.length, 1); assert.equal(requests[0][0], '/api/state');
@@ -99,7 +102,7 @@ test('timeout covers slow JSON, aborts request and ignores its late response', a
   const doc = documentMock(); let finish, signal, first = true;
   const viewer = createViewer(doc, async (_, options) => {
     signal = options.signal;
-    if (!first) return response({ ...state(), steps: 9 });
+    if (!first) return response({ ...state(), steps: 9, metrics: { ...state().metrics, steps: 9 } });
     return { ok: true, json: () => new Promise(resolve => { finish = resolve; }) };
   }, { timeoutMs: 10 });
   assert.equal(await viewer.refresh(), false); assert.equal(signal.aborted, true);
