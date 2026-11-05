@@ -51,6 +51,15 @@ EXPECTED_STATE = {
     "events": [],
     "trail": [[1, 1]],
     "trail_truncated": False,
+    "metrics": {
+        "steps": 0,
+        "devices_checked": 0,
+        "devices_total": 4,
+        "completion_pct": 0,
+        "fires_active": 0,
+        "fire_photos_requested": 0,
+        "replans": 0,
+    },
 }
 
 
