@@ -27,6 +27,8 @@
     const valid = object(state) && state.width === 18 && state.height === 12 &&
       integer(state.scene_id) && integer(state.steps) && point(state.robot) &&
       Object.hasOwn(MODES, state.mode) &&
+      Array.isArray(state.trail) && state.trail.length > 0 && state.trail.length <= 1000 &&
+      state.trail.every(point) && typeof state.trail_truncated === 'boolean' &&
       ['walls', 'obstacles', 'path'].every(key => Array.isArray(state[key]) && state[key].every(point)) &&
       Array.isArray(state.devices) && state.devices.every(item => object(item) &&
         typeof item.id === 'string' && typeof item.name === 'string' && point([item.x, item.y]) &&
@@ -182,7 +184,16 @@
       return inFlight;
     }
     if (bindRefresh) button.addEventListener('click', refresh);
-    return { refresh, render, showError };
+    function replayOverlay(state, position) {
+      drawMap(ctx, state);
+      if (!position) return;
+      ctx.save();
+      try {
+        ctx.globalAlpha = 0.6; ctx.strokeStyle = '#ffd879'; ctx.lineWidth = 4;
+        ctx.setLineDash([4, 3]); ctx.strokeRect(position[0] * CELL + 5, position[1] * CELL + 5, 30, 30);
+      } finally { ctx.restore(); }
+    }
+    return { refresh, render, showError, replayOverlay };
   }
 
   function createPhotoGallery(doc, onRetry) {
@@ -274,9 +285,78 @@
     const directions = [...doc.querySelectorAll('[data-dir]')];
     let state = null, ready = false, epoch = 0, timer = null, automatic = false;
     let fireTool = false, wallTool = false;
+    let replay = null, replayTimer = null, replayPoll = null, replayEpoch = 0;
     let queue = Promise.resolve(), pending = 0, starting = null, refreshing = null;
     const speedDelays = new Map([['0.5', 800], ['1', 400], ['2', 200], ['4', 100]]);
     let speed = '1', delayMs = 400;
+
+    const replaySignature = value => JSON.stringify(['scene_id', 'robot', 'mode', 'steps',
+      'walls', 'obstacles', 'fires', 'devices', 'target', 'target_kind', 'path', 'logs', 'events',
+      'trail', 'trail_truncated'].map(key => value[key]));
+    function replayUI() {
+      const eligible = ready && !pending && !automatic && state && ['paused', 'complete'].includes(state.mode);
+      byId('replayPlay').disabled = !eligible || !!replay?.playing;
+      byId('replayPause').disabled = !replay?.playing;
+      byId('replayExit').disabled = !replay;
+      byId('replaySeek').disabled = !replay;
+      byId('replaySeek').max = String((replay?.trail.length || 1) - 1);
+      byId('replaySeek').value = String(replay?.index || 0);
+      byId('replayStatus').textContent = replay
+        ? `${replay.playing ? '播放中' : '回放已暂停'} · ${replay.index + 1} / ${replay.trail.length} · 历史坐标 (${replay.trail[replay.index].join(', ')}) · ${state.trail_truncated ? '最近 1000 个位置' : '本场景完整轨迹'}。退出回放后可继续操作。`
+        : '暂停或完成巡检后可回放。黄色虚线框为历史虚影，R 为真实机器人；回放不改变场景。';
+    }
+    function exitReplay(redraw = true) {
+      replayEpoch++; clearTimer(replayTimer); clearTimer(replayPoll);
+      replayTimer = replayPoll = null;
+      const hadReplay = !!replay; replay = null;
+      if (hadReplay && redraw && state) viewer.replayOverlay(state, null);
+      controls();
+    }
+    function pauseReplay() {
+      if (!replay) return;
+      replay.playing = false; clearTimer(replayTimer); replayTimer = null; replayUI();
+    }
+    function replayFrame(token) {
+      if (!replay || token !== replayEpoch || !replay.playing) return;
+      const scheduled = setTimer(() => {
+        if (replayTimer !== scheduled) return;
+        replayTimer = null;
+        if (!replay || token !== replayEpoch || !replay.playing) return;
+        replay.index = Math.min(replay.index + 1, replay.trail.length - 1);
+        viewer.replayOverlay(state, replay.trail[replay.index]);
+        if (replay.index === replay.trail.length - 1) pauseReplay();
+        else replayFrame(token);
+        replayUI();
+      }, 300);
+      replayTimer = scheduled;
+    }
+    function pollReplay(token) {
+      replayPoll = setTimer(async () => {
+        replayPoll = null;
+        if (!replay || token !== replayEpoch) return;
+        await refresh();
+        if (replay && token === replayEpoch) pollReplay(token);
+      }, 1000);
+    }
+    function playReplay() {
+      if (!ready || pending || automatic || !['paused', 'complete'].includes(state?.mode)) return false;
+      if (!replay) {
+        replay = { trail: state.trail.map(p => [...p]), signature: replaySignature(state), index: 0, playing: false };
+        replayEpoch++; pollReplay(replayEpoch);
+      }
+      if (replay.playing) return true;
+      if (replay.index === replay.trail.length - 1) replay.index = 0;
+      replay.playing = replay.trail.length > 1;
+      viewer.replayOverlay(state, replay.trail[replay.index]);
+      controls(); replayFrame(replayEpoch); return true;
+    }
+    function seekReplay(value) {
+      if (!replay) return false;
+      const index = Number(value);
+      if (!Number.isInteger(index) || index < 0 || index >= replay.trail.length) return false;
+      pauseReplay(); replay.index = index;
+      viewer.replayOverlay(state, replay.trail[index]); replayUI(); return true;
+    }
 
     function setSpeed(value) {
       const valid = speedDelays.has(value);
@@ -287,19 +367,20 @@
     }
 
     function controls() {
-      byId('autoControls').disabled = !state;
-      byId('manualControls').disabled = !ready || pending > 0 || state?.mode === 'running';
-      byId('start').disabled = !ready || pending > 0 || automatic;
+      byId('autoControls').disabled = !state || !!replay;
+      byId('manualControls').disabled = !ready || !!replay || pending > 0 || state?.mode === 'running';
+      byId('start').disabled = !ready || !!replay || pending > 0 || automatic;
       // Interruption remains available while a step or start is in flight.
-      byId('pause').disabled = !state;
-      byId('reset').disabled = !state;
+      byId('pause').disabled = !state || !!replay;
+      byId('reset').disabled = !state || !!replay;
       byId('refreshState').disabled = pending > 0;
-      byId('fireControls').disabled = !ready || pending > 0;
-      byId('toolWall').disabled = !ready || pending > 0;
+      byId('fireControls').disabled = !ready || !!replay || pending > 0;
+      byId('toolWall').disabled = !ready || !!replay || pending > 0;
       for (const card of byId('devices').children) {
         const button = card.children[2];
-        if (button) button.disabled = !ready || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
+        if (button) button.disabled = !ready || !!replay || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
       }
+      replayUI();
     }
     function toolHint() {
       byId('toolFire').setAttribute('aria-pressed', String(fireTool));
@@ -315,8 +396,10 @@
     }
     function apply(value, message) {
       validateState(value);
+      if (replay && replaySignature(value) !== replay.signature) exitReplay(false);
       viewer.render(value);
       state = value; ready = true;
+      if (replay) viewer.replayOverlay(value, replay.trail[replay.index]);
       toolHint();
       byId('fireAlert').textContent = value.fires.length
         ? `火情报警：当前 ${value.fires.length} 处火点，${value.fires.filter(fire => fire.observed).length} 处已观察。` +
@@ -337,7 +420,7 @@
       // Aborting fetch cannot roll back a step already executing on the server.
       const warning = setTimer(() => {
         if (token !== epoch) return;
-        stop(); ready = false;
+        stop(); exitReplay(); ready = false;
         viewer.showError('请求响应超时，自动循环已停止；正在等待在途请求结束');
         controls();
       }, timeoutMs);
@@ -372,7 +455,7 @@
         return apply(value);
       } catch (error) {
         if (token !== epoch) return false;
-        const failedEpoch = stop(); ready = false;
+        const failedEpoch = stop(); exitReplay(); ready = false;
         const message = error instanceof TypeError ? '无法连接后端' : error.message || '操作失败';
         // An error response contains no snapshot. Read authoritative state before
         // allowing further controls; this recovery GET belongs to the same queue.
@@ -404,7 +487,7 @@
     }
     function start() {
       if (starting) return starting;
-      if (!ready || pending || automatic) return Promise.resolve(false);
+      if (replay || !ready || pending || automatic) return Promise.resolve(false);
       const token = stop(); automatic = true;
       starting = enqueue(async () => {
         const ok = await perform('/api/start', {}, token);
@@ -414,18 +497,19 @@
       return starting;
     }
     function interrupt(path) {
+      if (replay) return Promise.resolve(false);
       const token = stop();
       byId('notice').textContent = '本地调度已停止；等待在途请求后处理' + (path === '/api/reset' ? '重置。' : '暂停。');
       return enqueue(() => perform(path, {}, token));
     }
     function move(direction) {
-      if (!ready || pending || automatic || state.mode === 'running' ||
+      if (replay || !ready || pending || automatic || state.mode === 'running' ||
           !['up', 'down', 'left', 'right'].includes(direction)) return Promise.resolve(false);
       const token = epoch;
       return enqueue(() => perform('/api/move', { direction }, token));
     }
     function editFire(path, body) {
-      if (!ready || pending) return Promise.resolve(false);
+      if (replay || !ready || pending) return Promise.resolve(false);
       const token = epoch;
       return enqueue(async () => {
         const ok = await perform(path, body, token);
@@ -456,22 +540,26 @@
         .finally(() => { refreshing = null; });
       return refreshing;
     }
+    byId('replayPlay').addEventListener('click', playReplay);
+    byId('replayPause').addEventListener('click', pauseReplay);
+    byId('replayExit').addEventListener('click', () => exitReplay());
+    byId('replaySeek').addEventListener('input', () => seekReplay(byId('replaySeek').value));
     byId('start').addEventListener('click', start);
     byId('pause').addEventListener('click', () => interrupt('/api/pause'));
     byId('reset').addEventListener('click', () => interrupt('/api/reset'));
     byId('refreshState').addEventListener('click', refresh);
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
     byId('toolFire').addEventListener('click', () => {
-      if (!ready || pending) return;
+      if (replay || !ready || pending) return;
       fireTool = !fireTool; wallTool = false; toolHint();
     });
     byId('toolWall').addEventListener('click', () => {
-      if (!ready || pending) return;
+      if (replay || !ready || pending) return;
       wallTool = !wallTool; fireTool = false; toolHint();
     });
     byId('randomFire').addEventListener('click', () => editFire('/api/random-fire', {}));
     byId('map').addEventListener('click', event => {
-      if ((!fireTool && !wallTool) || !ready || pending) return Promise.resolve(false);
+      if (replay || (!fireTool && !wallTool) || !ready || pending) return Promise.resolve(false);
       const canvas = byId('map'), rect = canvas.getBoundingClientRect();
       const sx = rect.width / canvas.offsetWidth, sy = rect.height / canvas.offsetHeight;
       const cell = mapCell(event.clientX, event.clientY, {
@@ -487,13 +575,13 @@
           event.target?.closest?.('input, textarea, select, button, a, [contenteditable]:not([contenteditable="false"])')) return;
       const direction = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
         w: 'up', s: 'down', a: 'left', d: 'right' }[event.key.length === 1 ? event.key.toLowerCase() : event.key];
-      if (!direction || !ready || pending || automatic || state.mode === 'running') return;
+      if (replay || !direction || !ready || pending || automatic || state.mode === 'running') return;
       event.preventDefault(); move(direction);
     });
     setSpeed('1');
     toolHint();
     controls();
-    return { refresh, start, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move, setSpeed,
+    return { refresh, start, playReplay, pauseReplay, seekReplay, exitReplay, pause: () => interrupt('/api/pause'), reset: () => interrupt('/api/reset'), move, setSpeed,
       fire: (x, y) => editFire('/api/fire', { x, y }), fault,
       obstacle: (x, y) => editFire('/api/obstacle', { x, y }) };
   }

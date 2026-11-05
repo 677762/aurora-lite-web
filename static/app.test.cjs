@@ -4,13 +4,14 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
-  walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], ...patch });
+  walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], trail: [[1,1]], trail_truncated: false, ...patch });
 const reply = (state, post = true) => ({ ok: true, json: async () => post ? { ok: true, state } : state });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
 function setup(fetchApi) {
   const ids = new Map(), keys = {}, timers = new Map(); let seq = 0;
-  const ctx = new Proxy({}, { get: (_, key) => key === 'fail' ? undefined : () => {} });
+  const ctxCalls = [];
+  const ctx = new Proxy({}, { get: (_, key) => key === 'fail' ? undefined : (...args) => ctxCalls.push([key, ...args]) });
   const element = (tag = 'div') => ({ tag, textContent: '', disabled: false, dataset: {}, hidden: false,
     children: [], attrs: {}, clientLeft: 1, clientTop: 1, clientWidth: 360, clientHeight: 240, offsetWidth: 362, offsetHeight: 242,
     setAttribute(key, value) { this.attrs[key] = value; },
@@ -29,7 +30,7 @@ function setup(fetchApi) {
     const found = [...timers].find(([, value]) => value.ms === ms);
     assert.ok(found, `expected ${ms}ms timer`); timers.delete(found[0]); found[1].fn(); await flush();
   };
-  return { app, doc, dirs, keys, calls, timers, tick };
+  return { app, doc, dirs, keys, calls, timers, tick, ctxCalls };
 }
 test('loads authoritative state; manual button posts exact direction and renders returned counts', async () => {
   const h = setup(async (path, options) => path === '/api/state' ? reply(snapshot(), false) :
@@ -448,4 +449,77 @@ test('C7 logs display literal backend text newest first and reset clears it', as
   assert.deepEqual(list.children.map(x=>x.textContent),['<img src=x>','first']);
   assert.equal(list.children[0].innerHTML,undefined);
   await h.app.reset(); await flush(); assert.match(list.children[0].textContent,/暂无/);
+});
+
+const replayState = (patch={}) => snapshot({mode:'paused',robot:[3,1],steps:2,trail:[[1,1],[2,1],[3,1]],...patch});
+test('C8 playback and seeking preserve real state and send no mutation requests', async()=>{
+ const value=replayState(), before=JSON.stringify(value), h=setup(async()=>reply(value,false));
+ await h.app.refresh(); await flush(); assert.equal(h.app.playReplay(),true);
+ await h.tick(300); h.app.pauseReplay(); assert.equal(h.app.seekReplay(2),true);
+ assert.equal(h.doc.getElementById('steps').textContent,'2'); assert.equal(JSON.stringify(value),before);
+ assert.equal(h.doc.getElementById('replaySeek').value,'2');
+ assert.equal(h.app.seekReplay(-1),false); assert.equal(h.app.seekReplay(3),false);
+ assert.equal(h.calls.length,1); h.app.exitReplay(); assert.equal(h.timers.size,0);
+});
+test('C8 blocks every mutation and keyboard during active or paused replay',async()=>{
+ const h=setup(async()=>reply(replayState({devices:[{id:'D1',name:'a',x:3,y:2,fault:false,checked:false}]}),false));
+ await h.app.refresh(); await flush(); h.app.playReplay(); h.app.pauseReplay();
+ for(const action of [()=>h.app.move('right'),()=>h.app.start(),()=>h.app.pause(),()=>h.app.reset(),()=>h.app.fire(2,2),()=>h.app.obstacle(2,2),()=>h.app.fault('D1')]) assert.equal(await action(),false);
+ h.keys.keydown({key:'ArrowRight',target:{closest:()=>null},preventDefault(){throw Error('keyboard captured');}});
+ assert.equal(h.calls.length,1); assert.equal(h.doc.getElementById('reset').disabled,true);
+ assert.equal(h.doc.getElementById('devices').children[0].children[2].disabled,true);
+ h.app.exitReplay(); assert.equal(h.doc.getElementById('reset').disabled,false);
+});
+for(const mode of ['idle','running']) test(`C8 refuses replay in ${mode}`,async()=>{
+ const h=setup(async()=>reply(replayState({mode}),false)); await h.app.refresh(); await flush();
+ assert.equal(h.app.playReplay(),false); assert.equal(h.timers.size,0);
+});
+test('C8 same-state poll keeps position; changed scene clears replay and stale callbacks',async()=>{
+ let value=replayState(); const h=setup(async()=>reply(value,false)); await h.app.refresh(); await flush();
+ h.app.playReplay(); const stale=[...h.timers.values()].find(t=>t.ms===300).fn;
+ h.app.seekReplay(1); await h.tick(1000); assert.equal(h.doc.getElementById('replaySeek').value,'1');
+ assert.equal(h.doc.getElementById('replayExit').disabled,false);
+ value=snapshot({scene_id:2}); await h.tick(1000); stale(); await flush();
+ assert.equal(h.doc.getElementById('replayExit').disabled,true); assert.equal(h.timers.size,0);
+ assert.equal(h.doc.getElementById('steps').textContent,'0');
+});
+for(const patch of [{mode:'running'},{obstacles:[[5,5]]},{logs:['changed']},{trail:[[1,1],[1,2],[2,2]],robot:[2,2]}]) test('C8 business state change exits replay '+JSON.stringify(patch),async()=>{
+ let value=replayState();const h=setup(async()=>reply(value,false));await h.app.refresh();await flush();h.app.playReplay();
+ value=replayState(patch);await h.app.refresh();await flush();assert.equal(h.doc.getElementById('replayExit').disabled,true);assert.equal(h.timers.size,0);
+});
+test('C8 single point and truncated history report truthful scope',async()=>{
+ let value=replayState({trail:[[1,1]],robot:[1,1],steps:0});const h=setup(async()=>reply(value,false));
+ await h.app.refresh();await flush();h.app.playReplay();assert.equal(h.doc.getElementById('replayPause').disabled,true);
+ assert.match(h.doc.getElementById('replayStatus').textContent,/1 \/ 1/);h.app.exitReplay();
+ value=replayState({trail:Array.from({length:1000},(_,i)=>[1+i%2,1]),trail_truncated:true,steps:1200});
+ await h.app.refresh();await flush();h.app.playReplay();assert.match(h.doc.getElementById('replayStatus').textContent,/最近 1000/);
+ assert.doesNotMatch(h.doc.getElementById('replayStatus').textContent,/完整/);
+});
+test('C8 invalid or missing trail fails closed and exits replay',async()=>{
+ let value=replayState();const h=setup(async()=>reply(value,false));await h.app.refresh();await flush();h.app.playReplay();
+ for(const trail of [undefined,[],[[18,0]],Array(1001).fill([1,1])]){
+ value=replayState({trail});assert.equal(await h.app.refresh(),false);await flush();assert.equal(h.doc.getElementById('replayExit').disabled,true);
+ }
+});
+test('C8 replay overlays never enter PNG surfaces',async()=>{
+ let value=replayState(); const h=setup(async()=>reply(value,false)); let pngOverlays=0;
+ const original=h.doc.createElement;h.doc.createElement=tag=>{const e=original(tag);let overlays=0;
+ if(tag==='canvas'){e.getContext=()=>new Proxy({},{get:(_,key)=>key==='strokeRect'?()=>overlays++:()=>{}});e.toDataURL=()=>{pngOverlays+=overlays;return 'data:image/png;base64,TEST';};}return e;};
+ await h.app.refresh();await flush();h.app.playReplay();await h.tick(300);
+ assert.ok(h.ctxCalls.some(([method]) => method === 'strokeRect'));
+ value=replayState({events:[fireEvent(1,{category:'device',fire_id:null,device_id:'D1',name:'设备1'})]});
+ await h.app.refresh();await flush();assert.equal(photos(h).length,1);assert.equal(pngOverlays,0);
+});
+
+
+test('C8 canceled playback callback cannot advance after immediate resume', async () => {
+  const h = setup(async () => reply(replayState(), false));
+  await h.app.refresh(); await flush(); h.app.playReplay();
+  const oldFrame = [...h.timers.values()].find(t => t.ms === 300).fn;
+  h.app.pauseReplay(); h.app.playReplay();
+  oldFrame(); await flush();
+  assert.equal(h.doc.getElementById('replaySeek').value, '0');
+  assert.equal([...h.timers.values()].filter(t => t.ms === 300).length, 1);
+  await h.tick(300);
+  assert.equal(h.doc.getElementById('replaySeek').value, '1');
 });
