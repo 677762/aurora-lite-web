@@ -40,6 +40,13 @@
       Array.isArray(state.logs) && state.logs.every(line => typeof line === 'string') && Array.isArray(state.events) && state.events.every((event, index) =>
         photoEvent(event) && (index === 0 || state.events[index - 1].id < event.id));
     if (!valid) throw new Error('后端状态格式不正确');
+    const m = state.metrics;
+    if (!object(m) || !['steps', 'devices_checked', 'devices_total', 'completion_pct',
+      'fires_active', 'fire_photos_requested', 'replans'].every(key => integer(m[key])) ||
+      m.steps !== state.steps || m.devices_checked > m.devices_total ||
+      m.completion_pct > 100 || m.fire_photos_requested > m.fires_active) {
+      throw new Error('后端指标缺失或格式不正确');
+    }
     return state;
   }
 
@@ -112,6 +119,7 @@
     function showError(message) {
       byId('notice').textContent = message + '，请重试。' + (hasSnapshot ? ' 当前显示上次成功快照，可能已过期。' : ' 尚无可用地图。');
       byId('previewNotice').textContent = hasSnapshot ? '连接异常：地图与状态保留上次快照，可能已过期。' : '未能读取后端状态，尚未显示场景。';
+      byId('metricsStatus').textContent = hasSnapshot ? '上次成功快照的指标，可能已过期。请刷新状态。' : '尚无有效指标，请检查后端连接后刷新。';
       byId('mapHint').textContent = hasSnapshot ? '上次成功快照（可能已过期）；请刷新状态。' : '等待有效的后端状态。';
     }
 
@@ -147,9 +155,14 @@
       }
       byId('logs').replaceChildren(...logs);
       byId('mode').textContent = MODES[state.mode];
-      byId('steps').textContent = String(state.steps);
-      byId('checked').textContent = `${state.devices.filter(item => item.checked).length} / ${state.devices.length}`;
-      byId('fireCount').textContent = String(state.fires.length);
+      const m = state.metrics;
+      byId('steps').textContent = byId('metricSteps').textContent = String(m.steps);
+      byId('checked').textContent = byId('metricDevices').textContent = `${m.devices_checked} / ${m.devices_total}`;
+      byId('fireCount').textContent = byId('metricFires').textContent = String(m.fires_active);
+      byId('metricCompletion').textContent = `${m.completion_pct}%`;
+      byId('metricPhotoRequests').textContent = String(m.fire_photos_requested);
+      byId('metricReplans').textContent = String(m.replans);
+      byId('metricsStatus').textContent = `场景 ${state.scene_id} · 后端当前快照。回放只展示历史位置，指标保持真实状态。`;
       byId('target').textContent = state.target === null ? '无' : `${state.target_kind === 'fire' ? '火点' : '设备'} ${state.target}`;
       byId('fireAlert').hidden = state.fires.length === 0;
       byId('mapDescription').textContent = `机器人坐标 (${state.robot.join(', ')})；固定墙 ${state.walls.length} 格、障碍 ${state.obstacles.length} 格、火点 ${state.fires.length} 个。坐标从左上角 (0, 0) 起。火点始终禁行；已发观察事件不代表拍照成功或人工确认。`;
@@ -292,7 +305,7 @@
 
     const replaySignature = value => JSON.stringify(['scene_id', 'robot', 'mode', 'steps',
       'walls', 'obstacles', 'fires', 'devices', 'target', 'target_kind', 'path', 'logs', 'events',
-      'trail', 'trail_truncated'].map(key => value[key]));
+      'trail', 'trail_truncated', 'metrics'].map(key => value[key]));
     function replayUI() {
       const eligible = ready && !pending && !automatic && state && ['paused', 'complete'].includes(state.mode);
       byId('replayPlay').disabled = !eligible || !!replay?.playing;

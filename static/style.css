@@ -347,6 +347,9 @@ button:disabled {
   line-height: 1.4;
 }
 
+.metrics-grid .metric-wide { grid-column: 1 / -1; }
+#metricsHint { margin-top: 12px; }
+
 .devices,
 .photos {
   display: grid;
