@@ -112,7 +112,14 @@
 
       <section class="card" id="replayControls" aria-labelledby="replayTitle">
         <h2 id="replayTitle">轨迹回放</h2>
-        <p class="empty">轨迹回放未接入。接入后仅在暂停或完成巡检时回放真实轨迹。</p>
+        <div class="replay-actions">
+          <button id="replayPlay" type="button" disabled>播放轨迹</button>
+          <button id="replayPause" type="button" disabled>暂停回放</button>
+          <button id="replayExit" type="button" disabled>退出回放</button>
+        </div>
+        <label for="replaySeek">回放进度</label>
+        <input id="replaySeek" type="range" min="0" max="0" value="0" step="1" disabled aria-describedby="replayStatus">
+        <p id="replayStatus" class="hint">暂停或完成巡检后可回放。</p>
       </section>
 
       <section class="card" id="metrics" aria-labelledby="metricsTitle">

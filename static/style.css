@@ -479,3 +479,6 @@ body > footer {
 .device-state p {
   margin: 4px 0 0;
 }
+
+.replay-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+#replaySeek { display: block; width: 100%; min-height: 44px; accent-color: var(--accent); }

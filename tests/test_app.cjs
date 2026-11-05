@@ -6,7 +6,7 @@ const { validateState, drawMap, createViewer } = require('../static/app.js');
 function state() {
   return { scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
     walls: [[8, 2]], obstacles: [], fires: [], path: [], target: null, target_kind: null,
-    devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [] };
+    devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [], trail: [[1,1]], trail_truncated: false };
 }
 function context() {
   const calls = [];
