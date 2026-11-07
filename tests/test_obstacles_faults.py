@@ -467,7 +467,8 @@ class ObstacleFaultHttpTests(unittest.TestCase):
             conn.close()
 
     def test_unknown_future_path_still_404(self):
-        status, _, body = self.post_json("/api/photo/complete", {})
+        # D10 已实现案件接口；真正未知路径必须 404。
+        status, _, body = self.post_json("/api/unknown", {})
         self.assertEqual(status, 404)
         self.assertEqual(json.loads(body)["ok"], False)
 
