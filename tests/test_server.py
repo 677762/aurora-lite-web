@@ -35,6 +35,7 @@ EXPECTED_STATE = {
     "walls": [[6, 2], [6, 3], [6, 4], [6, 5], [11, 1], [11, 2], [11, 3], [8, 7], [9, 7], [10, 7], [11, 7], [4, 8], [4, 9], [4, 10], [15, 5], [15, 6], [15, 7], [15, 8]],
     "obstacles": [],
     "fires": [],
+    "incidents": [],
     "robot": [1, 1],
     "mode": "idle",
     "steps": 0,
@@ -218,12 +219,13 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(status, 405)
         self.assertEqual(json.loads(body)["ok"], False)
 
-    def test_future_post_endpoints_return_404(self):
-        # D6 已实现 obstacle/fault；案件闭环接口仍未实现。
-        for path in ("/api/photo/complete", "/api/fire/ack"):
-            status, _, body = self.post(path, {})
-            self.assertEqual(status, 404, path)
-            self.assertEqual(json.loads(body)["ok"], False)
+    def test_unknown_post_endpoint_returns_404(self):
+        # D10 已实现 photo/complete 与 fire/ack；真正未知路径必须 404。
+        status, _, body = self.post("/api/unknown", {})
+        self.assertEqual(status, 404)
+        payload = json.loads(body)
+        self.assertEqual(payload["ok"], False)
+        self.assertTrue(payload["message"])
 
     def test_oversized_body_returns_413(self):
         status, headers, body = self.post("/api/start", b"x" * 65537)

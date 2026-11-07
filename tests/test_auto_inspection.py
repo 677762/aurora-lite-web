@@ -536,8 +536,8 @@ class AutoInspectionHttpTests(unittest.TestCase):
         self.assertEqual(final["events"], [])
 
     def test_unknown_future_path_still_404(self):
-        # D6 已实现 /api/obstacle；案件闭环仍属后续阶段，必须 404。
-        status, _, body = self.post_json("/api/photo/complete", {})
+        # D10 已实现案件接口；真正未知路径必须 404。
+        status, _, body = self.post_json("/api/unknown", {})
         self.assertEqual(status, 404)
         self.assertEqual(json.loads(body)["ok"], False)
 

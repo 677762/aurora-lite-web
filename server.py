@@ -70,6 +70,7 @@ IMPLEMENTED_PATHS = frozenset({
     "/api/start", "/api/pause", "/api/step",
     "/api/fire", "/api/random-fire",
     "/api/obstacle", "/api/fault",
+    "/api/photo/complete", "/api/fire/ack",
 })
 
 COMPLETE_MESSAGE = "任务完成：全部设备已巡检，现存火情均已观察。"
@@ -90,6 +91,11 @@ def _fire_order(fire) -> int:
     if isinstance(identifier, str) and identifier[1:].isdigit():
         return int(identifier[1:])
     return 10 ** 9
+
+
+def _is_positive_int(value) -> bool:
+    """严格正整数：拒绝 bool、浮点、字符串、None。"""
+    return type(value) is int and value > 0
 
 
 def _as_point(value) -> tuple[int, int] | None:
@@ -128,6 +134,7 @@ class World:
         self.walls = [list(cell) for cell in WALLS]
         self.obstacles: list[list[int]] = []
         self.fires: list[dict] = []
+        self.incidents: list[dict] = []
         self.robot = list(START)
         self.mode = "idle"
         self.steps = 0
@@ -175,6 +182,7 @@ class World:
             self.walls = [list(cell) for cell in WALLS]
             self.obstacles = []
             self.fires = []
+            self.incidents = []
             self.robot = list(START)
             self.mode = "idle"
             self.steps = 0
@@ -439,8 +447,9 @@ class World:
     def _observe_fire_unlocked(self, fire: dict) -> None:
         fire["observed"] = True
         self.event_seq += 1
+        event_id = self.event_seq
         self.events.append({
-            "id": self.event_seq,
+            "id": event_id,
             "type": "photo_required",
             "category": "fire",
             "fire_id": fire["id"],
@@ -449,7 +458,23 @@ class World:
             "x": fire["x"],
             "y": fire["y"],
         })
+        incident = next((item for item in self.incidents
+                         if item["fire_id"] == fire["id"]), None)
+        if incident is not None:
+            incident["status"] = "photo_pending"
+            incident["photo_event_id"] = event_id
         self.logs.append(f"已在安全位置观察火情 {fire['id']}，等待生成照片。")
+
+    def _add_incident_unlocked(self, fire: dict) -> None:
+        """新增火点时立即建立 alerted 案件，坐标固定为火点坐标。"""
+        self.incidents.append({
+            "id": fire["id"],
+            "fire_id": fire["id"],
+            "x": fire["x"],
+            "y": fire["y"],
+            "status": "alerted",
+            "photo_event_id": None,
+        })
 
     def fire(self, x, y) -> tuple[bool, str, dict | None]:
         """同格有火则清除，否则新增 observed=false 火点；成功后即时重规划。"""
@@ -462,6 +487,10 @@ class World:
                              if fire["x"] == x and fire["y"] == y), None)
             if existing is not None:
                 before_plan = self._plan_signature_unlocked()
+                incident = next((item for item in self.incidents
+                                 if item["fire_id"] == existing["id"]), None)
+                if incident is not None and incident["status"] != "cleared":
+                    incident["status"] = "cleared"
                 self.fires.remove(existing)
                 self.logs.append(f"火情 {existing['id']} 已清除。")
                 self._reselect_after_edit_unlocked(before_plan)
@@ -473,6 +502,7 @@ class World:
             self.next_fire_id += 1
             self.fires.append(fire)
             self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
+            self._add_incident_unlocked(fire)
             self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
@@ -489,6 +519,7 @@ class World:
             self.next_fire_id += 1
             self.fires.append(fire)
             self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
+            self._add_incident_unlocked(fire)
             self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
@@ -539,6 +570,51 @@ class World:
             else:
                 self.logs.append(f"{device['name']} 的模拟故障已恢复。")
             return True, "设备故障状态已更新。", self._snapshot_unlocked()
+
+    def photo_complete(self, scene_id, event_id) -> tuple[bool, str, dict | None]:
+        """记录火情照片完成；photo_pending → photographed，允许幂等重试。"""
+        with self._lock:
+            if not _is_positive_int(scene_id) or not _is_positive_int(event_id):
+                return False, "scene_id 与 event_id 必须是正整数。", None
+            if scene_id != self.scene_id:
+                return False, "场景编号不匹配。", None
+            event = next((item for item in self.events
+                          if item.get("id") == event_id), None)
+            if (event is None or event.get("type") != "photo_required"
+                    or event.get("category") != "fire"):
+                return False, "事件不存在或不是火情拍照事件。", None
+            incident = next((item for item in self.incidents
+                             if item["fire_id"] == event.get("fire_id")), None)
+            if incident is None or incident["status"] == "cleared":
+                return False, "火情案件不存在或已清除。", None
+            if incident["photo_event_id"] != event_id:
+                return False, "事件与火情案件不匹配。", None
+            if incident["status"] not in ("photo_pending", "photographed",
+                                          "acknowledged"):
+                return False, "火情案件尚未进入拍照流程。", None
+            if incident["status"] == "photo_pending":
+                incident["status"] = "photographed"
+                self.logs.append(f"火情 {incident['fire_id']} 的照片已完成上报。")
+            return True, "照片完成状态已记录。", self._snapshot_unlocked()
+
+    def fire_ack(self, scene_id, fire_id) -> tuple[bool, str, dict | None]:
+        """人工确认已查看照片；photographed → acknowledged，重复确认幂等。"""
+        with self._lock:
+            if not _is_positive_int(scene_id):
+                return False, "scene_id 必须是正整数。", None
+            if not isinstance(fire_id, str):
+                return False, "fire_id 必须是字符串。", None
+            if scene_id != self.scene_id:
+                return False, "场景编号不匹配。", None
+            incident = next((item for item in self.incidents
+                             if item["fire_id"] == fire_id), None)
+            if incident is None or incident["status"] not in ("photographed",
+                                                              "acknowledged"):
+                return False, "火情案件不存在或尚未完成照片。", None
+            if incident["status"] == "photographed":
+                incident["status"] = "acknowledged"
+                self.logs.append(f"火情 {fire_id} 的照片已人工确认。")
+            return True, "火情照片已确认。", self._snapshot_unlocked()
 
     def _fire_candidates_unlocked(self) -> list[tuple[int, int]]:
         occupied = {(cell[0], cell[1]) for cell in self.walls}
@@ -639,6 +715,7 @@ class World:
             "walls": [list(cell) for cell in self.walls],
             "obstacles": [list(cell) for cell in self.obstacles],
             "fires": [dict(fire) for fire in self.fires],
+            "incidents": [dict(incident) for incident in self.incidents],
             "robot": list(self.robot),
             "mode": self.mode,
             "steps": self.steps,
@@ -1012,6 +1089,34 @@ class _AuroraHandler(BaseHTTPRequestHandler):
                     return
                 ok, message, state = self.server.world.fault(  # type: ignore[attr-defined]
                     payload.get("device_id"))
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
+            if path == "/api/photo/complete":
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if set(payload) != {"scene_id", "event_id"}:
+                    self._error(400, "请求必须且只能包含 scene_id、event_id 字段。")
+                    return
+                ok, message, state = self.server.world.photo_complete(  # type: ignore[attr-defined]
+                    payload.get("scene_id"), payload.get("event_id"))
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
+            if path == "/api/fire/ack":
+                payload = self._json_object()
+                if payload is None:
+                    return
+                if set(payload) != {"scene_id", "fire_id"}:
+                    self._error(400, "请求必须且只能包含 scene_id、fire_id 字段。")
+                    return
+                ok, message, state = self.server.world.fire_ack(  # type: ignore[attr-defined]
+                    payload.get("scene_id"), payload.get("fire_id"))
                 if not ok:
                     self._error(400, message)
                     return
