@@ -58,6 +58,12 @@
       m.completion_pct > 100 || m.fire_photos_requested > m.fires_active) {
       throw new Error('后端指标缺失或格式不正确');
     }
+    const n = state.navigation;
+    if (!object(n) || typeof n.waiting !== 'boolean' || typeof n.trapped !== 'boolean' ||
+        (n.waiting && state.mode !== 'paused') || !Array.isArray(n.blocked) ||
+        !n.blocked.every(t => object(t) && typeof t.id === 'string' && ['fire','device'].includes(t.kind))) {
+      throw new Error('后端通行状态缺失或格式不正确');
+    }
     return state;
   }
 
@@ -323,7 +329,7 @@
     const viewer = createViewer(doc, fetchApi, { bindRefresh: false, onFault: fault });
     const gallery = createPhotoGallery(doc, retryPhoto);
     const directions = [...doc.querySelectorAll('[data-dir]')];
-    let state = null, ready = false, epoch = 0, timer = null, automatic = false;
+    let state = null, ready = false, epoch = 0, timer = null, automatic = false, scheduleVersion = 0;
     let fireTool = false, wallTool = false;
     let replay = null, replayTimer = null, replayPoll = null, replayEpoch = 0;
     let queue = Promise.resolve(), pending = 0, starting = null, refreshing = null;
@@ -332,7 +338,7 @@
 
     const replaySignature = value => JSON.stringify(['scene_id', 'robot', 'mode', 'steps',
       'walls', 'obstacles', 'fires', 'devices', 'target', 'target_kind', 'path', 'logs', 'events',
-      'trail', 'trail_truncated', 'metrics', 'incidents'].map(key => value[key]));
+      'trail', 'trail_truncated', 'metrics', 'incidents', 'navigation'].map(key => value[key]));
     function replayUI() {
       const eligible = ready && !pending && !automatic && state && ['paused', 'complete'].includes(state.mode);
       byId('replayPlay').disabled = !eligible || !!replay?.playing;
@@ -408,7 +414,7 @@
 
     function controls() {
       byId('autoControls').disabled = !state || !!replay;
-      byId('manualControls').disabled = !ready || !!replay || pending > 0 || state?.mode === 'running';
+      byId('manualControls').disabled = !ready || !!replay || pending > 0 || automatic || state?.mode === 'running';
       byId('start').disabled = !ready || !!replay || pending > 0 || automatic;
       // Interruption remains available while a step or start is in flight.
       byId('pause').disabled = !state || !!replay;
@@ -473,6 +479,18 @@
       controls();
       return epoch;
     }
+    function navigationNotice(message) {
+      const n = state.navigation;
+      const labels = n.blocked.map(t => {
+        const fire = t.kind === 'fire' && state.fires.find(f => f.id === t.id);
+        const device = fire && state.devices.find(d => d.x === fire.x && d.y === fire.y);
+        return t.kind === 'fire' ? `${device ? device.id + ' ' : ''}火情 ${t.id}` : t.id;
+      }).join('、');
+      const warning = labels ? `${labels} 受阻，尚未完成。` : '';
+      if (n.waiting) return (message ? message + ' ' : '') + (n.trapped ? '机器人无可用出口。' : '剩余任务均不可达。') + warning +
+        (automatic ? '受阻等待中，打通道路后自动继续；点击暂停可取消自动恢复。' : '本页自动调度已停止；点击开始接续受阻等待。');
+      return (message || '') + (warning ? ' ' + warning : '');
+    }
     function apply(value, message) {
       validateState(value);
       if (replay && replaySignature(value) !== replay.signature) exitReplay(false);
@@ -480,6 +498,7 @@
       state = value; ready = true;
       if (replay) viewer.replayOverlay(value, replay.trail[replay.index]);
       toolHint();
+      if (value.navigation.waiting) byId('mode').textContent = '受阻等待';
       byId('fireAlert').textContent = value.fires.length
         ? `火情报警：当前 ${value.fires.length} 处火点，${value.fires.filter(fire => fire.observed).length} 处已观察。` +
           '观察事件不代表照片已生成；请在照片区域查看 PNG 结果。所有火格仍禁止进入。' : '';
@@ -487,6 +506,7 @@
       byId('notice').textContent = message || (value.mode === 'running'
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
         : value.mode === 'complete' ? '巡检已完成，自动循环已停止。' : '状态读取成功，可以操作。');
+      byId('notice').textContent = navigationNotice(value.navigation.waiting ? message : byId('notice').textContent);
       const captured = gallery.accept(value);
       renderCases();
       gallery.lock(!ready || !!replay || pending > 0);
@@ -595,19 +615,25 @@
       });
     }
     function schedule(token) {
-      if (token !== epoch || !automatic || state?.mode !== 'running') {
+      const version = ++scheduleVersion;
+      clearTimer(timer); timer = null;
+      if (token !== epoch || !automatic || !(state?.mode === 'running' || state?.navigation.waiting)) {
         if (token === epoch) { automatic = false; controls(); }
         return;
       }
-      timer = setTimer(() => {
+      const scheduled = setTimer(() => {
+        if (timer !== scheduled || version !== scheduleVersion) return;
         timer = null;
         enqueue(async () => {
-          if (token !== epoch || !automatic || state?.mode !== 'running') return false;
-          const ok = await perform('/api/step', {}, token);
+          if (token !== epoch || version !== scheduleVersion || !automatic) return false;
+          const waiting = state.navigation.waiting;
+          if (!waiting && state.mode !== 'running') return false;
+          const ok = await perform(waiting ? '/api/state' : '/api/step', waiting ? undefined : {}, token);
           if (ok) schedule(token);
           return ok;
         });
-      }, delayMs);
+      }, state.navigation.waiting ? 1000 : delayMs);
+      timer = scheduled;
     }
     function start() {
       if (starting) return starting;
@@ -637,8 +663,9 @@
       const token = epoch;
       return enqueue(async () => {
         const ok = await perform(path, body, token);
-        if (ok && state.mode !== 'running') stop();
+        if (ok && automatic) schedule(token);
         if (ok) byId('notice').textContent = path === '/api/fault' ? '设备故障状态已更新；自动检查到达时才生成取证事件。' : path === '/api/obstacle' ? '障碍已更新，路径已由后端重新规划。' : '检查点火情已更新；安全观察拍照后继续巡检，无需等待人工确认。' + (state.mode === 'paused' ? ' 当前已暂停，请点击开始自动巡检；无路时请先移除阻挡。' : '');
+        if (ok) byId('notice').textContent = navigationNotice(byId('notice').textContent);
         return ok;
       });
     }

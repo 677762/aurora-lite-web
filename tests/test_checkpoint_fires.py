@@ -152,10 +152,16 @@ class CheckpointFireTests(unittest.TestCase):
         self.world.fire(3, 2)
         self.world.obstacles = [[3,1], [4,2], [3,3], [2,2]]
         state = self.world.start()[2]
+        self.assertEqual(state['mode'], 'running')
+        for _ in range(150):
+            if state['mode'] != 'running':
+                break
+            state = self.world.step()[2]
         self.assertEqual(state['mode'], 'paused')
+        self.assertTrue(state['navigation']['waiting'])
         self.assertEqual(state['path'], [])
         self.assertEqual(state['events'], [])
-        self.assertFalse(state['devices'][0]['checked'])
+        self.assertEqual([d['checked'] for d in state['devices']], [False, True, True, True])
 
     def test_zero_fire_roll_preserves_original_32_step_patrol(self):
         self.world.start()

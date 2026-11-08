@@ -38,6 +38,7 @@ def setUpModule():
 ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTED_STATE = {
+    "navigation": {"waiting": False, "trapped": False, "blocked": []},
     "scene_id": 1,
     "width": 18,
     "height": 12,

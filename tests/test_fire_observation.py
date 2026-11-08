@@ -185,6 +185,9 @@ class WorldFirePlanningTests(unittest.TestCase):
         self.world.obstacles = [[5, 4], [6, 5], [5, 6], [4, 5]]
         checkpoint_at(self.world, 5, 5)
         self.world.fire(5, 5)
+        # No ordinary work remains: only the unreachable fire can be pending.
+        for device in self.world.devices:
+            device["checked"] = True
         ok, message, state = self.world.start()
         self.assertTrue(ok)
         self.assertEqual(state["mode"], "paused")
@@ -200,6 +203,8 @@ class WorldFirePlanningTests(unittest.TestCase):
             {"id": "F2", "x": 5, "y": 5, "observed": False},
         ]
         self.world.obstacles = [[5, 4], [6, 5], [5, 6], [4, 5]]
+        for device in self.world.devices:
+            device["checked"] = True
         self.world.start()
         ok, _, state = self.world.step()
         self.assertTrue(ok)
@@ -425,15 +430,17 @@ class WorldFireEditTransitionTests(unittest.TestCase):
         self.assertEqual(state["mode"], "paused")
         self.assertEqual(state["target"], "F1")
 
-    def test_running_with_unreachable_fire_pauses_instead_of_device(self):
+    def test_running_with_unreachable_fire_continues_reachable_device(self):
         self.world.start()
         checkpoint_at(self.world, 10, 10)
         self.world.fire(10, 10)
         self.world.obstacles = [[10, 9], [11, 10], [10, 11], [9, 10]]
         state = self.world.step()[2]
-        self.assertEqual(state["mode"], "paused")
-        self.assertEqual(state["target"], "F1")
-        self.assertEqual(state["path"], [])
+        self.assertEqual(state["mode"], "running")
+        self.assertEqual(state["target"], "D1")
+        self.assertTrue(state["path"])
+        self.assertFalse(state["fires"][0]["observed"])
+        self.assertIn({"kind": "fire", "id": "F1"}, state["navigation"]["blocked"])
 
     def test_reset_clears_fires_ids_events_and_logs(self):
         self.world.robot = [5, 6]

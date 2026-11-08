@@ -98,7 +98,7 @@ class WorldObstacleReplanTests(unittest.TestCase):
         self.assertNotIn(list(next_cell), state["path"])
         self.assertNotIn(list(next_cell), [list(cell) for cell in state["path"]])
 
-    def test_blocking_all_tasks_pauses_then_removal_keeps_paused(self):
+    def test_blocking_all_tasks_waits_then_removal_resumes(self):
         self.world.start()
         for x, y in ((2, 1), (1, 2), (1, 0), (0, 1)):
             self.world.obstacle(x, y)
@@ -110,7 +110,9 @@ class WorldObstacleReplanTests(unittest.TestCase):
 
         self.world.obstacle(2, 1)
         state = self.world.snapshot()
-        self.assertEqual(state["mode"], "paused")
+        self.assertEqual(state["mode"], "running")
+        self.assertFalse(state["navigation"]["waiting"])
+        self.assertEqual(state["steps"], 0)
         self.assertEqual(state["target"], "D1")
         self.assertTrue(state["path"])
         self.world.start()

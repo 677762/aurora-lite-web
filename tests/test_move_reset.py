@@ -26,6 +26,7 @@ def setUpModule():
 
 
 EXPECTED_STATE = {
+    "navigation": {"waiting": False, "trapped": False, "blocked": []},
     "scene_id": 1,
     "width": 18,
     "height": 12,

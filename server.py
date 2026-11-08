@@ -152,6 +152,7 @@ class World:
         self.trail_truncated = False
         self.replans = 0
         self._startup_fire_checked = False
+        self._auto_requested = False
 
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
@@ -169,6 +170,7 @@ class World:
             target = (self.robot[0] + dx, self.robot[1] + dy)
             if not self._walkable_unlocked(target):
                 return False, "前方有墙、障碍或火情危险区，不能进入。", None
+            self._auto_requested = False
             self.robot = [target[0], target[1]]
             self.steps += 1
             self._append_trail_unlocked()
@@ -201,6 +203,7 @@ class World:
             self.trail_truncated = False
             self.replans = 0
             self._startup_fire_checked = False
+            self._auto_requested = False
             return True, "场景已重置。", self._snapshot_unlocked()
 
     def start(self) -> tuple[bool, str, dict]:
@@ -215,6 +218,7 @@ class World:
                 for x, y in self._fire_candidates_unlocked():
                     if random.random() < START_FIRE_PROBABILITY:
                         self._add_fire_unlocked(x, y)
+            self._auto_requested = True
             status = self._plan_next_unlocked()
             if status == "ok":
                 self.mode = "running"
@@ -227,6 +231,7 @@ class World:
     def pause(self) -> tuple[bool, str, dict]:
         """running 改为 paused；其他模式保持不变且不重复记日志。"""
         with self._lock:
+            self._auto_requested = False
             if self.mode == "running":
                 self.mode = "paused"
                 self.logs.append("自动巡检已暂停。")
@@ -366,33 +371,32 @@ class World:
         return next((fire for fire in self.fires if fire["id"] == self.target), None)
 
     def _plan_next_unlocked(self) -> str:
-        """按合同选择下一目标：未观察火情优先，其次未检查设备。"""
+        """先选可达未观察火情，再选可达未检查设备；全部无路才等待。"""
         pending_fires = [fire for fire in self.fires if not fire["observed"]]
-        if pending_fires:
-            chosen = self._choose_fire_unlocked(pending_fires)
-            if chosen is None:
-                self._set_paused_fire_unlocked(min(pending_fires, key=_fire_order))
-                return "paused"
+        chosen = self._choose_fire_unlocked(pending_fires) if pending_fires else None
+        if chosen is not None:
             fire, route = chosen
-            self.target = fire["id"]
-            self.target_kind = "fire"
+            self.target, self.target_kind = fire["id"], "fire"
             self.path = [list(cell) for cell in route]
             return "ok"
         pending_devices = self._unchecked_devices_unlocked()
-        if pending_devices:
-            chosen_device = self._choose_device_unlocked()
-            if chosen_device is None:
-                self._set_paused_device_unlocked(min(pending_devices, key=_device_order))
-                return "paused"
+        chosen_device = self._choose_device_unlocked() if pending_devices else None
+        if chosen_device is not None:
             device, route = chosen_device
-            self.target = device["id"]
-            self.target_kind = "device"
+            self.target, self.target_kind = device["id"], "device"
             self.path = [list(cell) for cell in route]
             return "ok"
+        if pending_fires:
+            self._set_paused_fire_unlocked(min(pending_fires, key=_fire_order))
+            return "paused"
+        if pending_devices:
+            self._set_paused_device_unlocked(min(pending_devices, key=_device_order))
+            return "paused"
         self._set_complete_unlocked()
         return "complete"
 
     def _set_complete_unlocked(self) -> None:
+        self._auto_requested = False
         was_complete = self.mode == "complete"
         self.mode = "complete"
         self.target = None
@@ -661,7 +665,7 @@ class World:
             self.replans += 1
         if status == "complete":
             return
-        if previous_mode == "running":
+        if self._auto_requested or previous_mode == "running":
             self.mode = "running" if status == "ok" else "paused"
             return
         if previous_mode == "complete":
@@ -727,6 +731,22 @@ class World:
             "replans": self.replans,
         }
 
+    def _navigation_unlocked(self) -> dict:
+        """Read-only reachability, including blocked tasks while others run."""
+        pending_fires = [f for f in self.fires if not f["observed"]]
+        blocked = [{"kind": "fire", "id": f["id"]} for f in pending_fires
+                   if not self._fire_route_unlocked(f)]
+        fire_cells = {(f["x"], f["y"]) for f in pending_fires}
+        origin = tuple(self.robot)
+        blocked.extend({"kind": "device", "id": d["id"]}
+                       for d in self.devices if not d["checked"]
+                       and (d["x"], d["y"]) not in fire_cells
+                       and not self.bfs(origin, (d["x"], d["y"])))
+        trapped = not any(self._walkable_unlocked((origin[0] + dx, origin[1] + dy))
+                          for dx, dy in DIRECTIONS)
+        return {"waiting": self.mode == "paused" and self._auto_requested,
+                "trapped": trapped, "blocked": blocked}
+
     def _snapshot_unlocked(self) -> dict:
         """调用方需持有锁；返回与内部状态无共享引用的深复制。"""
         return {
@@ -749,6 +769,7 @@ class World:
             "trail": [list(cell) for cell in self.trail],
             "trail_truncated": self.trail_truncated,
             "metrics": self._metrics_unlocked(),
+            "navigation": self._navigation_unlocked(),
         }
 
     def is_walkable(self, x, y) -> bool:

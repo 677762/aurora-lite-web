@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => {
-  const value = ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+  const value = ({ navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
   walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false, ...patch });
   // Simulated server fixtures; production renders the supplied metrics verbatim.
   if (!Object.hasOwn(patch, 'metrics')) value.metrics = {
@@ -850,4 +850,95 @@ test('random checkpoint button disables when all points are burning or occupied,
   assert.equal(h.doc.getElementById('randomFire').disabled, false);
   await h.doc.getElementById('randomFire').click(); await flush();
   assert.equal(h.calls.at(-1)[0], '/api/random-fire');
+});
+
+const blockedNavigation = {waiting:true,trapped:false,blocked:[{kind:'device',id:'D3'}]};
+test('blocked waiting displays reason and polls GET without stepping until edit restores route', async () => {
+  let current=snapshot();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/obstacle') current=snapshot({mode:'running'});
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  assert.equal(h.doc.getElementById('mode').textContent,'受阻等待');
+  assert.match(h.doc.getElementById('notice').textContent,/D3/);
+  await h.tick(1000); await flush();
+  assert.equal(h.calls.at(-1)[0],'/api/state');
+  assert.equal(h.calls.some(([p])=>p==='/api/step'),false);
+  await h.app.obstacle(3,8); await flush();
+  assert.equal([...h.timers.values()].filter(t=>t.ms===400).length,1);
+  assert.equal([...h.timers.values()].filter(t=>t.ms===1000).length,0);
+  await h.tick(); await flush(); assert.equal(h.calls.at(-1)[0],'/api/step');
+});
+test('pause while blocked cancels polling and clearing does not restart local patrol', async () => {
+  let current=snapshot();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/pause') current=snapshot({mode:'paused',navigation:{...blockedNavigation,waiting:false}});
+    if(path==='/api/obstacle') current=snapshot({mode:'paused'});
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  const stale=[...h.timers.values()].find(t=>t.ms===1000); assert.ok(stale);
+  await h.app.pause(); await flush(); stale.fn(); await flush();
+  await h.app.obstacle(3,8); await flush(); assert.equal(h.timers.size,0);
+  assert.equal(h.calls.some(([p])=>p==='/api/step'),false);
+});
+test('blocked targets stay visible while reachable work continues and after refresh', async () => {
+  const h=setup(async path=>reply(snapshot({mode:'running',navigation:{...blockedNavigation,waiting:false}}),path!=='/api/state'));
+  await h.app.refresh(); await flush(); assert.match(h.doc.getElementById('notice').textContent,/D3.*受阻/);
+  await h.app.start(); await h.app.obstacle(2,2); await flush();
+  assert.match(h.doc.getElementById('notice').textContent,/D3.*受阻/);
+});
+
+test('waiting locks manual controls; an edit invalidates a timer already queued behind it', async () => {
+  let current=snapshot(); const edit=deferred();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/obstacle') { await edit.promise; current=snapshot({mode:'running'}); }
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  assert.equal(h.doc.getElementById('manualControls').disabled,true);
+  const old=[...h.timers.values()].find(t=>t.ms===1000);
+  const editing=h.app.obstacle(3,8); await flush(); old.fn(); await flush();
+  edit.resolve(); await editing; await flush();
+  assert.equal(h.calls.filter(([p])=>p==='/api/step').length,0);
+  old.fn(); await flush(); // A cancelled browser callback must not touch the new timer.
+  assert.equal(h.calls.filter(([p])=>p==='/api/step').length,0);
+  await h.tick(); await flush();
+  assert.equal(h.calls.filter(([p])=>p==='/api/step').length,1);
+});
+
+test('waiting poll observes external clear and resumes exactly one loop', async () => {
+  let current=snapshot();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  current=snapshot({mode:'running'});
+  await h.tick(1000); await flush();
+  assert.equal(h.calls.at(-1)[0],'/api/state');
+  assert.equal([...h.timers.values()].filter(t=>t.ms===400).length,1);
+  await h.tick(); await flush(); assert.equal(h.calls.at(-1)[0],'/api/step');
+});
+
+test('waiting poll failure retains its error and stops; reset cannot revive a stale poll', async () => {
+  let current=snapshot(), fail=false;
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/reset') current=snapshot({scene_id:2});
+    if(fail) { fail=false; throw Error('连接断开'); }
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  fail=true; await h.tick(1000); await flush();
+  assert.match(h.doc.getElementById('notice').textContent,/连接断开/);
+  assert.equal(h.timers.size,0);
+  await h.app.start(); await flush();
+  const stale=[...h.timers.values()].find(t=>t.ms===1000);
+  await h.app.reset(); await flush(); stale.fn(); await flush();
+  assert.equal(h.timers.size,0); assert.equal(h.calls.at(-1)[0],'/api/reset');
 });
