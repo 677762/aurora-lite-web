@@ -118,6 +118,8 @@ def _reconstruct_route(previous, end) -> list[list[int]]:
     route.reverse()
     return route
 
+START_FIRE_PROBABILITY = 0.25
+
 MAX_BODY_BYTES = 65536  # 合同第 2 节：超过 65536 字节的请求体返回 413
 DRAIN_LIMIT_BYTES = 1024 * 1024  # 413 前最多丢弃这么多字节，避免连接被 RST 打断
 DRAIN_TIMEOUT_SECONDS = 0.2
@@ -149,6 +151,7 @@ class World:
         self.trail: list[list[int]] = [list(START)]
         self.trail_truncated = False
         self.replans = 0
+        self._startup_fire_checked = False
 
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
@@ -197,6 +200,7 @@ class World:
             self.trail = [list(START)]
             self.trail_truncated = False
             self.replans = 0
+            self._startup_fire_checked = False
             return True, "场景已重置。", self._snapshot_unlocked()
 
     def start(self) -> tuple[bool, str, dict]:
@@ -204,6 +208,13 @@ class World:
         with self._lock:
             if self.mode == "running":
                 return True, "自动巡检已在运行。", self._snapshot_unlocked()
+            if not self._startup_fire_checked:
+                self._startup_fire_checked = True
+                # One independent draw per eligible checkpoint, once per scene.
+                # Start creates incidents only: no movement, checking or photo events.
+                for x, y in self._fire_candidates_unlocked():
+                    if random.random() < START_FIRE_PROBABILITY:
+                        self._add_fire_unlocked(x, y)
             status = self._plan_next_unlocked()
             if status == "ok":
                 self.mode = "running"
@@ -464,6 +475,13 @@ class World:
             incident["status"] = "photo_pending"
             incident["photo_event_id"] = event_id
         self.logs.append(f"已在安全位置观察火情 {fire['id']}，等待生成照片。")
+        # The burning checkpoint is inspected from the safe observation cell.
+        # Never route back into the fire or wait for a human acknowledgement.
+        device = next((item for item in self.devices
+                       if (item["x"], item["y"]) == (fire["x"], fire["y"])), None)
+        if device is not None and not device["checked"]:
+            self._complete_device_unlocked(device)
+            self.logs.append(f"检查点 {device['id']} 已在安全邻格完成检查；继续巡检。")
 
     def _add_incident_unlocked(self, fire: dict) -> None:
         """新增火点时立即建立 alerted 案件，坐标固定为火点坐标。"""
@@ -475,6 +493,16 @@ class World:
             "status": "alerted",
             "photo_event_id": None,
         })
+
+    def _add_fire_unlocked(self, x: int, y: int) -> dict:
+        """Caller validates the checkpoint; create one fire and its case."""
+        fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
+        self.next_fire_id += 1
+        self.fires.append(fire)
+        device = next(item for item in self.devices if (item["x"], item["y"]) == (x, y))
+        self.logs.append(f"检查点 {device['id']} 出现火情 {fire['id']}，请前往安全邻格观察。")
+        self._add_incident_unlocked(fire)
+        return fire
 
     def fire(self, x, y) -> tuple[bool, str, dict | None]:
         """同格有火则清除，否则新增 observed=false 火点；成功后即时重规划。"""
@@ -496,30 +524,22 @@ class World:
                 self._reselect_after_edit_unlocked(before_plan)
                 return True, f"已清除火情 {existing['id']}。", self._snapshot_unlocked()
             if not self._can_place_fire_unlocked((x, y)):
-                return False, "该格不可放置火点。", None
+                return False, "火情只能发生在未被机器人占用、尚未起火的检查点。", None
             before_plan = self._plan_signature_unlocked()
-            fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
-            self.next_fire_id += 1
-            self.fires.append(fire)
-            self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
-            self._add_incident_unlocked(fire)
+            fire = self._add_fire_unlocked(x, y)
             self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
     def random_fire(self, rng=None) -> tuple[bool, str, dict | None]:
-        """从全部合法新增格中随机新增一个火点；无合法格返回失败。"""
+        """从当前可用检查点中随机新增一个火点；无合法格返回失败。"""
         with self._lock:
             candidates = self._fire_candidates_unlocked()
             if not candidates:
-                return False, "没有可新增火点的空闲格。", None
+                return False, "没有可起火的检查点：均已起火或被机器人占用。", None
             chooser = rng if rng is not None else random
             x, y = chooser.choice(candidates)
             before_plan = self._plan_signature_unlocked()
-            fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
-            self.next_fire_id += 1
-            self.fires.append(fire)
-            self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
-            self._add_incident_unlocked(fire)
+            fire = self._add_fire_unlocked(x, y)
             self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
@@ -620,10 +640,11 @@ class World:
         occupied = {(cell[0], cell[1]) for cell in self.walls}
         occupied |= {(cell[0], cell[1]) for cell in self.obstacles}
         occupied.add((self.robot[0], self.robot[1]))
-        occupied |= {(device["x"], device["y"]) for device in self.devices}
         occupied |= {(fire["x"], fire["y"]) for fire in self.fires}
-        return [(x, y) for y in range(self.height) for x in range(self.width)
-                if (x, y) not in occupied]
+        checkpoints = {(device["x"], device["y"]) for device in self.devices}
+        return sorted((cell for cell in checkpoints
+                       if self._inside_unlocked(cell) and cell not in occupied),
+                      key=lambda cell: (cell[1], cell[0]))
 
     def _can_place_fire_unlocked(self, cell) -> bool:
         return cell in self._fire_candidates_unlocked()

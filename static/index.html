@@ -29,10 +29,11 @@
       <noscript><p>请启用 JavaScript 以读取状态和显示地图。</p></noscript>
       <fieldset id="fireControls" class="fire-tools" disabled aria-describedby="mapHint">
         <legend>地图操作</legend>
-        <button type="button" id="toolFire" aria-pressed="false">放置或清除火情</button>
+        <button type="button" id="toolFire" aria-pressed="false">检查点火情：放置或清除</button>
         <button type="button" id="toolWall" aria-pressed="false" disabled>添加或移除障碍</button>
-        <button type="button" id="randomFire" class="danger">随机火情</button>
+        <button type="button" id="randomFire" class="danger">随机检查点起火</button>
       </fieldset>
+      <p class="hint">火情仅发生在 D1–D4 检查点。“随机检查点起火”每次随机新增一处；已起火或机器人占用的检查点不参与。</p>
       <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
       <canvas id="map" width="720" height="480" aria-label="18 列 12 行二维巡检地图" aria-describedby="mapHint mapDescription">
         巡检地图使用 Canvas 显示。机器人坐标及设备状态也会以文字展示。
@@ -52,6 +53,7 @@
           <p>运行状态：<strong id="mode">未接入</strong></p>
         </div>
         <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
+        <p class="hint">每个场景首次开始时，各可用检查点独立以 25% 概率起火；可能全部正常或多点起火。暂停后继续不重抽，重置后重新判定。安全邻格检查、拍照后继续巡检，无需等待人工确认。</p>
         <fieldset id="autoControls" disabled aria-describedby="notice">
           <legend>自动巡检</legend>
           <div class="row">
@@ -139,7 +141,7 @@
       <section class="card" id="incidents" aria-labelledby="incidentsTitle">
         <h2 id="incidentsTitle">火情案件</h2>
         <div id="incidentList" aria-live="polite"><p class="empty">正在读取火情案件…</p></div>
-        <p class="hint">生成 PNG 后才能上报拍照完成；人工确认与清除火点是不同操作。只有清除火点才解除该格的火情禁行。</p>
+        <p class="hint">生成 PNG 后才能上报拍照完成；拍照后继续巡检，无需等待人工确认；人工确认与清除火点是不同操作。只有清除火点才解除该格的火情禁行。</p>
       </section>
     </aside>
   </main>

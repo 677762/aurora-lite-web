@@ -103,12 +103,12 @@
         ctx.fillText(item.fault ? '!' : item.checked ? '✓' : '·', x + 20, y + 27, 30);
       }
       for (const fire of state.fires) {
-        const x = fire.x * CELL + 20, y = fire.y * CELL + 20;
-        ctx.beginPath(); ctx.moveTo(x, y - 17); ctx.lineTo(x + 17, y);
-        ctx.lineTo(x, y + 17); ctx.lineTo(x - 17, y); ctx.closePath();
+        const x = fire.x * CELL + 20, y = fire.y * CELL + 26;
+        ctx.beginPath(); ctx.moveTo(x, y - 11); ctx.lineTo(x + 11, y);
+        ctx.lineTo(x, y + 11); ctx.lineTo(x - 11, y); ctx.closePath();
         ctx.fillStyle = fire.observed ? '#0e1c30' : '#8d302e'; ctx.fill();
         ctx.strokeStyle = '#ffb07c'; ctx.lineWidth = 2; ctx.stroke();
-        ctx.fillStyle = '#fff1cf'; ctx.font = 'bold 18px sans-serif'; ctx.fillText('!', x, y);
+        ctx.fillStyle = '#fff1cf'; ctx.font = 'bold 14px sans-serif'; ctx.fillText('!', x, y);
       }
       const [rx, ry] = state.robot;
       // Keep the device ID at the top of the cell readable when co-located.
@@ -416,6 +416,11 @@
       byId('refreshState').disabled = pending > 0;
       byId('fireControls').disabled = !ready || !!replay || pending > 0;
       byId('toolWall').disabled = !ready || !!replay || pending > 0;
+      byId('randomFire').disabled = !ready || !!replay || pending > 0 || !state?.devices.some(device =>
+        (device.x !== state.robot[0] || device.y !== state.robot[1]) &&
+        !state.fires.some(fire => fire.x === device.x && fire.y === device.y) &&
+        ![...state.walls, ...state.obstacles].some(([x, y]) => x === device.x && y === device.y));
+      byId('randomFire').title = '从尚未起火且未被机器人占用的检查点中随机新增一处火情。';
       for (const card of byId('devices').children) {
         const button = card.children[2];
         if (button) button.disabled = !ready || !!replay || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
@@ -427,13 +432,14 @@
     function renderCases() {
       const cards = (state?.incidents || []).map(item => {
         const card = doc.createElement('div'); card.className = 'incident-state';
-        const title = doc.createElement('strong'); title.textContent = `${item.id} · (${item.x}, ${item.y}) · ${CASE_STATUS[item.status]}`;
+        const device = state.devices.find(d => d.x === item.x && d.y === item.y);
+        const title = doc.createElement('strong'); title.textContent = `${device ? '检查点 ' + device.id + ' · ' : ''}${item.id} · (${item.x}, ${item.y}) · ${CASE_STATUS[item.status]}`;
         const info = doc.createElement('p'); info.className = 'hint';
         const record = gallery.get(item.photo_event_id);
         info.textContent = item.status === 'cleared' ? '火点已主动清除，案件结束；本页已有照片仍可下载。' :
           item.status === 'acknowledged' ? '已确认查看照片；火点仍在，该格仍禁止通行。' :
           item.status === 'alerted' ? '等待机器人到达安全四邻格观察。' :
-          item.status === 'photographed' ? (record?.png ? '请查看上方照片后确认。确认不会清除火点。' :
+          item.status === 'photographed' ? (record?.png ? '请查看上方照片后确认；巡检无需等待确认。确认不会清除火点。' :
             '本页未保留原照片。请先查看此前下载的原图，再确认；刷新不会自动补拍。') :
           record?.png ? (record.reportError || 'PNG 已显示，等待上报拍照完成。') :
           record ? 'PNG 尚未生成成功，可使用保留的同一快照重试。' :
@@ -459,7 +465,7 @@
       byId('toolFire').setAttribute('aria-pressed', String(fireTool));
       byId('toolWall').setAttribute('aria-pressed', String(wallTool));
       if (state) byId('mapHint').textContent = `18 列 × 12 行 · 场景 ${state.scene_id} · ` +
-        (fireTool ? '点击地图放置或清除火情；火格始终禁行。' : wallTool ? '点击地图添加或移除障碍；固定墙不可编辑。' : '选择火情或障碍工具后点击地图编辑。');
+        (fireTool ? '点击检查点放置或清除火情；空地不可起火，火格始终禁行。' : wallTool ? '点击地图添加或移除障碍；固定墙不可编辑。' : '火情仅发生在检查点；选择火情或障碍工具后点击地图编辑。');
     }
     function stop() {
       epoch++; automatic = false;
@@ -632,7 +638,7 @@
       return enqueue(async () => {
         const ok = await perform(path, body, token);
         if (ok && state.mode !== 'running') stop();
-        if (ok) byId('notice').textContent = path === '/api/fault' ? '设备故障状态已更新；自动检查到达时才生成取证事件。' : path === '/api/obstacle' ? '障碍已更新，路径已由后端重新规划。' : '火情已按后端结果更新；新增火情会优先规划，清除火点才解除该格禁行。';
+        if (ok) byId('notice').textContent = path === '/api/fault' ? '设备故障状态已更新；自动检查到达时才生成取证事件。' : path === '/api/obstacle' ? '障碍已更新，路径已由后端重新规划。' : '检查点火情已更新；安全观察拍照后继续巡检，无需等待人工确认。' + (state.mode === 'paused' ? ' 当前已暂停，请点击开始自动巡检；无路时请先移除阻挡。' : '');
         return ok;
       });
     }
@@ -679,7 +685,7 @@
       if (replay || !ready || pending) return;
       wallTool = !wallTool; fireTool = false; toolHint();
     });
-    byId('randomFire').addEventListener('click', () => editFire('/api/random-fire', {}));
+    byId('randomFire').addEventListener('click', () => byId('randomFire').disabled ? Promise.resolve(false) : editFire('/api/random-fire', {}));
     byId('map').addEventListener('click', event => {
       if (replay || (!fireTool && !wallTool) || !ready || pending) return Promise.resolve(false);
       const canvas = byId('map'), rect = canvas.getBoundingClientRect();
@@ -689,6 +695,14 @@
         width: canvas.clientWidth * sx, height: canvas.clientHeight * sy
       });
       if (!cell) return Promise.resolve(false);
+      if (fireTool && !state.devices.some(device => device.x === cell.x && device.y === cell.y)) {
+        byId('notice').textContent = '火情只发生在检查点，请点击 D1–D4；当前巡检继续。';
+        return Promise.resolve(false);
+      }
+      if (fireTool && cell.x === state.robot[0] && cell.y === state.robot[1]) {
+        byId('notice').textContent = '机器人正占用该检查点，请待它离开后再添加火情。';
+        return Promise.resolve(false);
+      }
       return editFire(wallTool ? '/api/obstacle' : '/api/fire', cell);
     });
     directions.forEach(button => button.addEventListener('click', () => move(button.dataset.dir)));

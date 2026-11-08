@@ -15,9 +15,18 @@ import urllib.error
 import urllib.request
 
 from server import World, create_server
+from unittest.mock import patch as random_patch
 
 
-def create_observed_fire(world, x=5, y=4, robot=None):
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
+
+
+def create_observed_fire(world, x=3, y=2, robot=None):
     """在 robot 的相邻格放火并自动观察，返回观察后的快照。"""
     world.robot = list(robot if robot is not None else [x, y - 1])
     assert world.fire(x, y)[0]
@@ -48,13 +57,13 @@ class IncidentCreationTests(unittest.TestCase):
         self.assertEqual(state["incidents"], [])
 
     def test_manual_fire_creates_alerted_incident(self):
-        ok, _, state = self.world.fire(5, 4)
+        ok, _, state = self.world.fire(3, 2)
         self.assertTrue(ok)
         self.assertEqual(state["incidents"], [{
             "id": "F1",
             "fire_id": "F1",
-            "x": 5,
-            "y": 4,
+            "x": 3,
+            "y": 2,
             "status": "alerted",
             "photo_event_id": None,
         }])
@@ -80,20 +89,20 @@ class IncidentCreationTests(unittest.TestCase):
         })
 
     def test_creation_order_and_ids(self):
-        self.world.fire(5, 4)
-        self.world.fire(9, 5)
+        self.world.fire(3, 2)
+        self.world.fire(14, 9)
         incidents = self.world.snapshot()["incidents"]
         self.assertEqual([item["id"] for item in incidents], ["F1", "F2"])
         self.assertEqual([item["status"] for item in incidents], ["alerted", "alerted"])
 
     def test_snapshot_incidents_are_isolated(self):
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         first = self.world.snapshot()
         first["incidents"][0]["status"] = "acknowledged"
         first["incidents"].append({"id": "F9"})
         second = self.world.snapshot()
         self.assertEqual(second["incidents"], [{
-            "id": "F1", "fire_id": "F1", "x": 5, "y": 4,
+            "id": "F1", "fire_id": "F1", "x": 3, "y": 2,
             "status": "alerted", "photo_event_id": None,
         }])
 
@@ -172,7 +181,7 @@ class IncidentStateMachineTests(unittest.TestCase):
             with self.subTest(target=target):
                 world = World()
                 if target == "alerted":
-                    world.fire(5, 4)
+                    world.fire(3, 2)
                     event_id = None
                 else:
                     state = create_observed_fire(world)
@@ -182,13 +191,13 @@ class IncidentStateMachineTests(unittest.TestCase):
                     if target == "acknowledged":
                         self.assertTrue(world.fire_ack(1, "F1")[0])
 
-                ok, _, state = world.fire(5, 4)
+                ok, _, state = world.fire(3, 2)
                 self.assertTrue(ok)
                 self.assertEqual(state["fires"], [])
                 incident = incident_of(state)
                 self.assertEqual(incident["status"], "cleared")
-                self.assertEqual(incident["x"], 5)
-                self.assertEqual(incident["y"], 4)
+                self.assertEqual(incident["x"], 3)
+                self.assertEqual(incident["y"], 2)
                 self.assertEqual(incident["photo_event_id"], event_id)
                 event_count = len(state["events"])
 
@@ -202,9 +211,9 @@ class IncidentStateMachineTests(unittest.TestCase):
     def test_same_cell_readd_is_new_case_and_old_event_rejected(self):
         state = self.observed()
         old_event = state["events"][0]["id"]
-        self.assertEqual(self.world.fire(5, 4)[2]["fires"], [])
+        self.assertEqual(self.world.fire(3, 2)[2]["fires"], [])
 
-        ok, _, state = self.world.fire(5, 4)
+        ok, _, state = self.world.fire(3, 2)
         self.assertTrue(ok)
         incidents = state["incidents"]
         self.assertEqual([item["id"] for item in incidents], ["F1", "F2"])
@@ -217,7 +226,7 @@ class IncidentStateMachineTests(unittest.TestCase):
         self.assertFalse(self.world.fire_ack(1, "F2")[0])
         self.assertEqual(self.world.snapshot(), before)
 
-        self.world.robot = [5, 3]
+        self.world.robot = [3, 1]
         self.assertTrue(self.world.start()[0])
         state = self.world.step()[2]
         new_event = state["events"][-1]["id"]
@@ -225,7 +234,7 @@ class IncidentStateMachineTests(unittest.TestCase):
         self.assertEqual(incident_of(state, "F2")["photo_event_id"], new_event)
 
     def test_ack_before_photo_is_rejected(self):
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         before = self.world.snapshot()
         ok, message, state = self.world.fire_ack(1, "F1")
         self.assertFalse(ok)
@@ -282,8 +291,8 @@ class IncidentStateMachineTests(unittest.TestCase):
         self.assertTrue(self.world.reset()[0])
         self.assertEqual(self.world.snapshot()["scene_id"], 2)
 
-        self.world.robot = [5, 3]
-        self.world.fire(5, 4)
+        self.world.robot = [3, 1]
+        self.world.fire(3, 2)
         self.world.start()
         state = self.world.step()[2]
         new_event = state["events"][0]["id"]
@@ -309,7 +318,7 @@ class IncidentStateMachineTests(unittest.TestCase):
         self.assertEqual(state["events"], base["events"])
         self.assertEqual(state["robot"], base["robot"])
         self.assertEqual(state["path"], base["path"])
-        self.assertFalse(self.world.is_walkable(5, 4))
+        self.assertFalse(self.world.is_walkable(3, 2))
         self.assertTrue(state["fires"][0]["observed"])
 
 
@@ -330,7 +339,7 @@ class IncidentResetTests(unittest.TestCase):
         self.assertEqual(state["incidents"], [])
         self.assertEqual(state["events"], [])
 
-        world.fire(5, 4)
+        world.fire(3, 2)
         self.assertEqual(world.snapshot()["incidents"][0]["id"], "F1")
 
 
@@ -383,7 +392,7 @@ class IncidentConcurrencyTests(unittest.TestCase):
             outcomes.append(world.photo_complete(1, event_id)[0])
 
         def clear():
-            outcomes.append(world.fire(5, 4)[0])
+            outcomes.append(world.fire(3, 2)[0])
 
         threads = [threading.Thread(target=complete), threading.Thread(target=clear)]
         for thread in threads:
@@ -431,8 +440,8 @@ class IncidentHttpTests(unittest.TestCase):
                             "application/json")
 
     def prepare_observed(self):
-        self.world.robot = [5, 3]
-        self.post_json("/api/fire", {"x": 5, "y": 4})
+        self.world.robot = [3, 1]
+        self.post_json("/api/fire", {"x": 3, "y": 2})
         self.post_json("/api/start", {})
         status, _, body = self.post_json("/api/step", {})
         self.assertEqual(status, 200)
@@ -444,7 +453,7 @@ class IncidentHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["incidents"], [])
 
-        status, _, body = self.post_json("/api/fire", {"x": 5, "y": 4})
+        status, _, body = self.post_json("/api/fire", {"x": 3, "y": 2})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["state"]["incidents"][0]["status"], "alerted")
 
@@ -490,8 +499,8 @@ class IncidentHttpTests(unittest.TestCase):
         self.assertEqual(self.world.snapshot(), before)
 
     def test_fire_ack_payload_validation(self):
-        self.world.robot = [5, 3]
-        self.post_json("/api/fire", {"x": 5, "y": 4})
+        self.world.robot = [3, 1]
+        self.post_json("/api/fire", {"x": 3, "y": 2})
         self.post_json("/api/start", {})
         self.post_json("/api/step", {})
         before = self.world.snapshot()
@@ -553,8 +562,8 @@ class IncidentHttpTests(unittest.TestCase):
                          "photographed")
 
         fresh = World()
-        fresh.robot = [5, 3]
-        fresh.fire(5, 4)
+        fresh.robot = [3, 1]
+        fresh.fire(3, 2)
         fresh.start()
         fresh.step()
         httpd = create_server("127.0.0.1", 0, fresh)

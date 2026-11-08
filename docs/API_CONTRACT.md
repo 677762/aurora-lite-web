@@ -71,12 +71,12 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
 | logs | 字符串数组，旧到新；reset 后为 `[]` |
 | events | 事件对象数组，按 ID 递增；本场景保留，不随 GET 消耗；reset 清空 |
 
-设备结构：`{"id":"D1","name":"设备1","x":3,"y":2,"fault":false,"checked":false}`。火点结构：`{"id":"F1","x":5,"y":4,"observed":false}`。火情 ID 在场景内递增、不复用；同一格移除后再添加是新火情 ID。reset 重启火情编号和事件编号；必须用 `(scene_id,id)` 联合识别。
+设备结构：`{"id":"D1","name":"设备1","x":3,"y":2,"fault":false,"checked":false}`。火点结构：`{"id":"F1","x":3,"y":2,"observed":false}`。火情 ID 在场景内递增、不复用；同一格移除后再添加是新火情 ID。reset 重启火情编号和事件编号；必须用 `(scene_id,id)` 联合识别。
 
 拍照事件结构如下。id 是场景内递增的正整数；category 仅 `fire` 或 `device`，另一类 ID 明确为 null；name 是展示名称。x/y 是被观察的火点或设备坐标，不是机器人位置。
 
 ```json
-{"id":7,"type":"photo_required","category":"fire","fire_id":"F1","device_id":null,"name":"火情 F1","x":5,"y":4}
+{"id":7,"type":"photo_required","category":"fire","fire_id":"F1","device_id":null,"name":"火情 F1","x":3,"y":2}
 ```
 
 设备事件为 `category="device"`、`fire_id=null`、`device_id="D1"`，其余字段和类型相同。只有异常设备首次完成检查时生成一次设备拍照事件；正常设备不生成。火点在首次安全观察时生成一次火情事件。重复 step、暂停重启、GET 都不重复发出同一目标事件。
@@ -113,24 +113,28 @@ BFS 只在 Python 中用 `collections.deque` 实现，四邻接、每步等权�
 | GET `/api/state` | 无请求体 | 原始状态快照，只读 | D1 |
 | POST `/api/move` | `{"direction":"up"}` | up/down/left/right；running 时拒绝；合法时移动一格、steps+1 | D3 |
 | POST `/api/reset` | `{}` | 任意模式恢复初始场景，scene_id+1，清空事件、日志、历史和计数 | D3 |
-| POST `/api/start` | `{}` | 选目标与计划，不立即移动或拍照；有可达工作则 running；无剩余工作则 complete；有工作但全部不可达则 paused；已经 running 时重复调用不产生第二次启动或重复日志 | D4 |
+| POST `/api/start` | `{}` | 每场景首次调用先执行一次检查点火情概率判定，再选目标与计划，不立即移动或拍照；有可达工作则 running；无剩余工作则 complete；有工作但全部不可达则 paused；已经 running 时重复调用不产生第二次启动或重复日志 | D4 |
 | POST `/api/pause` | `{}` | running 改 paused；其他模式保持原值；重复调用不重复添加日志 | D4 |
 | POST `/api/step` | `{}` | 仅 running；执行一次下述自动转换；非 running 返回 400 | D4 |
 
 手动移动不自动把设备标为 checked，也不发拍照事件；自动 step 才处理到达任务。手动移动后重新计算已有待办计划；mode 保持 idle 或 paused；若此前 complete，移动成功后进入 paused。失败移动不改变坐标、步数、轨迹或其他状态。
 
-一次自动 step 先验证/重算计划；有路则最多前进一格，成功位移才 steps+1。若本次到达目标（或调用开始时已在目标格），立即完成该目标的一次检查/观察，并计算下一计划，但不再移动第二格或处理第二个目标。无位移的检查、观察、完成或安全暂停均不增加 steps。D5 起，火情观察把 observed 置 true 并发事件；设备检查把 checked 置 true，fault=true 时发设备事件。
+一次自动 step 先验证/重算计划；有路则最多前进一格，成功位移才 steps+1。若本次到达目标（或调用开始时已在目标格），立即完成该目标的一次检查/观察，并计算下一计划，但不再移动第二格或处理另一坐标的目标；起火检查点在同一安全观察步骤完成该点检查，规则见下文。无位移的检查、观察、完成或安全暂停均不增加 steps。D5 起，火情观察把 observed 置 true 并发事件；设备检查把 checked 置 true，fault=true 时发设备事件。
+
+首次启动火情判定：每次 reset 后（含进程初始场景）首次有效 start，对当前可用检查点逐个独立抽取 `random.random() < 0.25`；可能零个、一个或多个起火。候选仅为设备检查点坐标，排除墙、障碍、机器人和现有火点，按 `(y,x)` 排序。已有火点不被覆盖或切换清除，已检查的点仍可起火；不可用点跳过。本场景只判定一次，包括首次启动因无路暂停的情况；重复 start、暂停继续、手动移动、刷新、照片上报和确认不重新抽取，reset 后才允许新一轮。并发 start 在同一锁内完成一次判定。启动生成火点和 alerted 案件，不移动、不检查、不观察、不发拍照事件，不增加 replans。
+
+火情只发生在检查点。自动 step 在安全四邻格观察火情时，同时完成该坐标尚未 checked 的检查点（checked=true），避免之后尝试进入火格；若该点 fault=true，保留一次设备异常事件，与火情事件共享递增编号，火情事件在前。已经 checked 的检查点再次起火只产生新的火情观察事件，不重复设备检查/异常事件。此步不处理另一检查点、不额外移动。前端生成 PNG 并成功上报后继续巡检，不等待人工确认；无路、请求失败或 PNG 失败仍按既有规则停止并反馈。人工确认始终不会清火或移动机器人。
 
 ## 5. 地图编辑、故障和安全重规划
 
 | 接口 | 请求 | 成功行为 | 引入阶段 |
 | --- | --- | --- | --- |
-| POST `/api/fire` | `{"x":5,"y":4}` | 同格有火则移除；否则添加一个 observed=false 的新火点并立即记报警日志 | D5 |
-| POST `/api/random-fire` | `{}` | 从当前合法新增火点格中等概率选一个并执行添加；无合法格返回 400 | D5 |
+| POST `/api/fire` | `{"x":3,"y":2}` | 同格有火则移除；否则仅允许在可用检查点添加 observed=false 新火点并记报警日志；空地返回 400 | D5 |
+| POST `/api/random-fire` | `{}` | 从当前可用检查点中等概率选一个并新增火情；一次只新增一处，不移除已有火点；无候选返回 400 | D5 |
 | POST `/api/obstacle` | `{"x":5,"y":4}` | 切换该格动态障碍；固定墙不能编辑 | D6 |
 | POST `/api/fault` | `{"device_id":"D1"}` | 切换尚未 checked 设备的 fault；不存在或已 checked 的设备返回 400 | D6 |
 
-添加火点或障碍不得占用固定墙、现有另一类阻挡物、机器人或任何设备；移除只针对原有同类对象。新增火点不要求所有剩余任务仍可达；统一采用“允许合法编辑，无法安全继续时暂停”的策略，不偷偷穿火格。场景内的 START 在机器人离开后也是普通可编辑格，reset 仍恢复干净初始场景。
+新增火点只能占用设备检查点，且不得占用墙、障碍、机器人或现有火点；新增动态障碍仍不得占用墙、火点、机器人或任何设备。移除只针对原有同类对象。新增火点不要求所有剩余任务仍可达；统一采用“允许合法编辑，无法安全继续时暂停”的策略，不偷偷穿火格。场景内的 START 在机器人离开后可添加障碍，但它不是检查点，不可添加火情，reset 仍恢复干净初始场景。
 
 成功火点/障碍编辑立即在当前 robot 位置重新选目标和路径，包括暂停时；不移动机器人。原 mode=running 且能继续时保持 running；无法继续则 paused；没有剩余任务则 complete。原 mode=complete 而编辑产生新待办时进入 paused，须用户 start；idle/paused 中存在待办时保持原模式。故障切换不影响通行和目标顺序。所有已存在的火点仍禁行；人工确认不能调用移除逻辑。
 
@@ -184,7 +188,7 @@ replans 在同一机器人位置比较编辑前后 `(target_kind,target_id,path)
 D10 合并后增加 incidents 数组，按火情创建顺序排列；一个火情一条案件。字段 id 与 fire_id 相等，坐标固定，photo_event_id 在发事件前为 null，之后为该火情唯一事件 ID。清除火点也保留案件至 reset；不要求跨进程/场景持久化。
 
 ```json
-{"incidents":[{"id":"F1","fire_id":"F1","x":5,"y":4,"status":"photographed","photo_event_id":7}]}
+{"incidents":[{"id":"F1","fire_id":"F1","x":3,"y":2,"status":"photographed","photo_event_id":7}]}
 ```
 
 | 状态 | 进入条件 |

@@ -271,7 +271,7 @@ test('scaled map coordinates exclude borders and outside points without clamping
 });
 
 test('fire tool is opt-in; pointer conversion and random fire send exact queued API bodies', async () => {
-  const h = setup(async path => reply(snapshot(), path !== '/api/state'));
+  const h = setup(async path => reply(snapshot({ devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, checked: false, fault: false }] }), path !== '/api/state'));
   await h.app.refresh(); await flush();
   const canvas = h.doc.getElementById('map');
   await canvas.click({ clientX: 171, clientY: 251 });
@@ -292,12 +292,12 @@ test('fire tool is opt-in; pointer conversion and random fire send exact queued 
 
 test('illegal fire edits reconcile the real state, show the backend reason and stop scheduling', async () => {
   const h = setup(async path => path === '/api/fire'
-    ? { ok: false, status: 400, json: async () => ({ ok: false, message: '不能占用设备格' }) }
+    ? { ok: false, status: 400, json: async () => ({ ok: false, message: '机器人占用该检查点' }) }
     : reply(snapshot({ mode: 'running' }), path !== '/api/state'));
   await h.app.refresh(); await flush(); await h.app.start(); await flush();
   assert.equal(await h.app.fire(3, 2), false); await flush();
   assert.equal(h.calls.at(-1)[0], '/api/state'); assert.equal(h.timers.size, 0);
-  assert.match(h.doc.getElementById('notice').textContent, /不能占用设备格/);
+  assert.match(h.doc.getElementById('notice').textContent, /机器人占用该检查点/);
 });
 
 test('slow fire edit and automatic step share a queue; a paused edit invalidates the waiting step', async () => {
@@ -806,4 +806,48 @@ test('C10 device PNG never calls fire completion or acknowledgement', async () =
   current = snapshot({ events: [fireEvent(1, { category: 'device', fire_id: null, device_id: 'D1' })] });
   await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
   assert.equal(h.calls.some(([p]) => /photo\/complete|fire\/ack/.test(p)), false);
+});
+
+test('checkpoint fire tool rejects empty ground without stopping the active patrol', async () => {
+  const devices = [{ id: 'D1', name: '设备1', x: 3, y: 2, checked: false, fault: false }];
+  const h = setup(async path => reply(snapshot({ devices, mode: path === '/api/start' ? 'running' : 'idle' }), path !== '/api/state'));
+  await h.app.refresh(); await h.app.start(); await flush();
+  h.doc.getElementById('toolFire').click();
+  await h.doc.getElementById('map').click({ clientX: 211, clientY: 291 }); await flush();
+  assert.equal(h.calls.some(([path]) => path === '/api/fire'), false);
+  assert.match(h.doc.getElementById('notice').textContent, /检查点/);
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 1);
+});
+
+test('photographed checkpoint does not wait for acknowledgement before following patrol steps', async () => {
+  let current = snapshot(), steps = 0;
+  const h = setup(async path => {
+    if (path === '/api/start') current = snapshot({ mode: 'running' });
+    if (path === '/api/step') current = caseState(++steps === 1 ? 'photo_pending' : 'photographed', { mode: steps < 3 ? 'running' : 'complete', steps });
+    if (path === '/api/photo/complete') current = caseState('photographed', { mode: 'running', steps });
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  await h.tick(); await flush(); await h.tick(); await flush(); await h.tick(); await flush();
+  assert.equal(steps, 3);
+  assert.equal(h.doc.getElementById('mode').textContent, '已完成');
+  assert.equal(h.calls.filter(([path]) => path === '/api/photo/complete').length, 1);
+  assert.equal(h.calls.some(([path]) => path === '/api/fire/ack'), false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('random checkpoint button disables when all points are burning or occupied, and recovers after clearing', async () => {
+  const devices = [{ id: 'D1', name: '设备1', x: 3, y: 2, checked: false, fault: false },
+    { id: 'D2', name: '设备2', x: 14, y: 2, checked: false, fault: false }];
+  let current = snapshot({ devices, robot: [14, 2], fires: [{ id: 'F1', x: 3, y: 2, observed: false }] });
+  const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('randomFire').disabled, true);
+  await h.doc.getElementById('randomFire').click(); await flush();
+  assert.equal(h.calls.some(([path]) => path === '/api/random-fire'), false);
+  current = snapshot({ devices, robot: [14, 2] });
+  await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('randomFire').disabled, false);
+  await h.doc.getElementById('randomFire').click(); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/random-fire');
 });

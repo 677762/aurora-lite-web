@@ -13,6 +13,15 @@ import urllib.error
 import urllib.request
 
 from server import World, create_server
+from unittest.mock import patch as random_patch
+
+
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
 
 
 class WorldTrailTests(unittest.TestCase):
@@ -72,9 +81,9 @@ class WorldTrailTests(unittest.TestCase):
             self.assertEqual(abs(first[0] - second[0]) + abs(first[1] - second[1]), 1)
 
     def test_zero_step_observation_does_not_append(self):
-        self.world.robot = [5, 6]
+        self.world.robot = [3, 3]
         before_len = len(self.world.snapshot()["trail"])
-        self.world.fire(5, 5)
+        self.world.fire(3, 2)
         self.world.start()
         state = self.world.step()[2]
         self.assertTrue(state["fires"][0]["observed"])
@@ -94,7 +103,7 @@ class WorldTrailTests(unittest.TestCase):
 
     def test_edits_and_get_do_not_append(self):
         before = self.world.snapshot()["trail"]
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         self.world.obstacle(2, 2)
         self.world.fault("D1")
         self.world.snapshot()
