@@ -3,6 +3,8 @@
   'use strict';
   const CELL = 40;
   const MODES = { idle: '待机', running: '巡检中', paused: '已暂停', complete: '已完成' };
+  const CASE_STATUS = { alerted: '已报警／待观察', photo_pending: '待完成拍照',
+    photographed: '已拍照／待人工确认', acknowledged: '已人工确认', cleared: '已清除' };
   const integer = value => Number.isSafeInteger(value) && value >= 0;
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const point = value => Array.isArray(value) && value.length === 2 &&
@@ -40,6 +42,15 @@
       Array.isArray(state.logs) && state.logs.every(line => typeof line === 'string') && Array.isArray(state.events) && state.events.every((event, index) =>
         photoEvent(event) && (index === 0 || state.events[index - 1].id < event.id));
     if (!valid) throw new Error('后端状态格式不正确');
+    if (!Array.isArray(state.incidents) || new Set(state.incidents.map(item => item?.id)).size !== state.incidents.length ||
+        !state.incidents.every(item => object(item) && typeof item.id === 'string' && /^F[1-9]\d*$/.test(item.id) &&
+          item.fire_id === item.id && point([item.x, item.y]) && Object.hasOwn(CASE_STATUS, item.status) &&
+          (item.photo_event_id === null ? ['alerted', 'cleared'].includes(item.status) :
+            item.status !== 'alerted' && integer(item.photo_event_id) && item.photo_event_id > 0 &&
+            state.events.some(event => event.id === item.photo_event_id && event.category === 'fire' &&
+              event.fire_id === item.fire_id && event.x === item.x && event.y === item.y)))) {
+      throw new Error('后端案件缺失或格式不正确');
+    }
     const m = state.metrics;
     if (!object(m) || !['steps', 'devices_checked', 'devices_total', 'completion_pct',
       'fires_active', 'fire_photos_requested', 'replans'].every(key => integer(m[key])) ||
@@ -221,7 +232,7 @@
         const caption = doc.createElement('figcaption');
         const event = record.event;
         caption.textContent = `${event.name} · 场景 ${scene} / 事件 ${event.id} · 目标 (${event.x}, ${event.y}) · ` +
-          `机器人 (${record.snapshot.robot.join(', ')})。发现事件时的二维仿真快照。`;
+          `机器人 (${record.snapshot.robot.join(', ')})。${record.historical ? '用户主动使用当前场景补拍，并非事件发生时的原始画面。' : '发现事件时的二维仿真快照。'}`;
         if (record.png) {
           const image = doc.createElement('img'); image.src = record.png;
           image.alt = `${event.name}的二维仿真场景，场景 ${scene}，事件 ${event.id}`;
@@ -287,7 +298,23 @@
       if (expectedScene !== scene || !record || record.png) return false;
       const success = capture(record); render(); return success;
     }
-    return { accept, retry };
+    function prepare(state, id) {
+      if (state.scene_id !== scene) return false;
+      const existing = records.get(id);
+      if (existing) return !!existing.png || retry(scene, id);
+      const event = state.events.find(item => item.id === id);
+      if (!event) return false;
+      const record = { event: { ...event }, snapshot: JSON.parse(JSON.stringify(state)),
+        png: '', error: '', historical: true };
+      records.set(id, record);
+      const success = capture(record); render(); return success;
+    }
+    function lock(disabled) {
+      for (const figure of container.children) {
+        for (const child of figure.children) if (child.tagName === 'BUTTON' || child.tag === 'button') child.disabled = disabled;
+      }
+    }
+    return { accept, retry, prepare, lock, get: id => records.get(id), records: () => [...records.values()] };
   }
 
   function createController(doc, fetchApi, { timeoutMs = 8000,
@@ -305,7 +332,7 @@
 
     const replaySignature = value => JSON.stringify(['scene_id', 'robot', 'mode', 'steps',
       'walls', 'obstacles', 'fires', 'devices', 'target', 'target_kind', 'path', 'logs', 'events',
-      'trail', 'trail_truncated', 'metrics'].map(key => value[key]));
+      'trail', 'trail_truncated', 'metrics', 'incidents'].map(key => value[key]));
     function replayUI() {
       const eligible = ready && !pending && !automatic && state && ['paused', 'complete'].includes(state.mode);
       byId('replayPlay').disabled = !eligible || !!replay?.playing;
@@ -393,7 +420,40 @@
         const button = card.children[2];
         if (button) button.disabled = !ready || !!replay || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
       }
+      gallery.lock(!ready || !!replay || pending > 0);
+      renderCases();
       replayUI();
+    }
+    function renderCases() {
+      const cards = (state?.incidents || []).map(item => {
+        const card = doc.createElement('div'); card.className = 'incident-state';
+        const title = doc.createElement('strong'); title.textContent = `${item.id} · (${item.x}, ${item.y}) · ${CASE_STATUS[item.status]}`;
+        const info = doc.createElement('p'); info.className = 'hint';
+        const record = gallery.get(item.photo_event_id);
+        info.textContent = item.status === 'cleared' ? '火点已主动清除，案件结束；本页已有照片仍可下载。' :
+          item.status === 'acknowledged' ? '已确认查看照片；火点仍在，该格仍禁止通行。' :
+          item.status === 'alerted' ? '等待机器人到达安全四邻格观察。' :
+          item.status === 'photographed' ? (record?.png ? '请查看上方照片后确认。确认不会清除火点。' :
+            '本页未保留原照片。请先查看此前下载的原图，再确认；刷新不会自动补拍。') :
+          record?.png ? (record.reportError || 'PNG 已显示，等待上报拍照完成。') :
+          record ? 'PNG 尚未生成成功，可使用保留的同一快照重试。' :
+          '这是历史待拍事件；可主动使用当前真实场景补拍，不代表原始事件画面。';
+        card.append(title, info);
+        if (['photo_pending', 'photographed'].includes(item.status)) {
+          const button = doc.createElement('button'); button.type = 'button';
+          button.textContent = item.status === 'photographed' ? '确认已查看照片' :
+            record?.png ? '重试上报拍照完成' : record ? '重试生成 PNG 并上报' : '使用当前场景补拍并上报';
+          button.disabled = !ready || !!replay || pending > 0;
+          const scene = state.scene_id, id = item.fire_id, status = item.status;
+          button.addEventListener('click', () => caseAction(scene, id, status));
+          card.append(button);
+        }
+        return card;
+      });
+      if (!cards.length) {
+        const empty = doc.createElement('p'); empty.className = 'empty'; empty.textContent = '当前场景暂无火情案件。'; cards.push(empty);
+      }
+      byId('incidentList').replaceChildren(...cards);
     }
     function toolHint() {
       byId('toolFire').setAttribute('aria-pressed', String(fireTool));
@@ -421,7 +481,10 @@
       byId('notice').textContent = message || (value.mode === 'running'
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
         : value.mode === 'complete' ? '巡检已完成，自动循环已停止。' : '状态读取成功，可以操作。');
-      if (!gallery.accept(value)) {
+      const captured = gallery.accept(value);
+      renderCases();
+      gallery.lock(!ready || !!replay || pending > 0);
+      if (!captured) {
         stop();
         byId('notice').textContent = '照片生成失败，自动循环已停止。请在照片区域重试生成 PNG。';
         return false;
@@ -456,7 +519,7 @@
       queue = result.catch(() => {}).finally(() => { pending--; controls(); });
       return result;
     }
-    async function perform(path, body, token) {
+    async function perform(path, body, token, report = true) {
       try {
         const value = await request(path, body, token);
         if (token !== epoch) return false;
@@ -465,7 +528,9 @@
           apply(value, '场景已变化，已刷新实际状态；自动循环保持停止。');
           return false;
         }
-        return apply(value);
+        const applied = apply(value);
+        if (!applied || !report || replay) return applied;
+        return reportPhotos(token);
       } catch (error) {
         if (token !== epoch) return false;
         const failedEpoch = stop(); exitReplay(); ready = false;
@@ -482,6 +547,46 @@
         controls();
         return false;
       }
+    }
+    async function reportPhoto(record, token) {
+      const scene = state.scene_id;
+      const item = state.incidents.find(c => c.photo_event_id === record.event.id && c.fire_id === record.event.fire_id);
+      if (replay || token !== epoch || !record.png || record.event.category !== 'fire' || item?.status !== 'photo_pending') return false;
+      record.reportAttempted = true;
+      record.reportError = '上报尚未确认完成；图片已保留，可重试同一份 PNG。';
+      const ok = await perform('/api/photo/complete', { scene_id: scene, event_id: record.event.id }, token, false);
+      if (state?.scene_id === scene && gallery.get(record.event.id) === record) {
+        if (ok) record.reportError = '';
+        renderCases();
+      }
+      return ok;
+    }
+    async function reportPhotos(token) {
+      for (const record of gallery.records()) {
+        if (token !== epoch || replay) return false;
+        if (record.png && !record.reportAttempted && record.event.category === 'fire' &&
+            state.incidents.some(c => c.photo_event_id === record.event.id && c.status === 'photo_pending')) {
+          if (!await reportPhoto(record, token)) return false;
+        }
+      }
+      return true;
+    }
+    function caseAction(scene, id, expectedStatus) {
+      if (replay || !ready || pending || scene !== state?.scene_id) return Promise.resolve(false);
+      const item = state.incidents.find(c => c.fire_id === id);
+      if (!item || item.status !== expectedStatus) return Promise.resolve(false);
+      const token = epoch;
+      if (item.status === 'photographed') {
+        return enqueue(() => perform('/api/fire/ack', { scene_id: scene, fire_id: id }, token));
+      }
+      if (item.status !== 'photo_pending') return Promise.resolve(false);
+      return enqueue(async () => {
+        if (token !== epoch || scene !== state.scene_id) return false;
+        if (!gallery.prepare(state, item.photo_event_id)) {
+          stop(); byId('notice').textContent = 'PNG 生成失败，尚未上报；请重试。'; return false;
+        }
+        return reportPhoto(gallery.get(item.photo_event_id), token);
+      });
     }
     function schedule(token) {
       if (token !== epoch || !automatic || state?.mode !== 'running') {
@@ -536,13 +641,17 @@
       return editFire('/api/fault', { device_id: id });
     }
     function retryPhoto(scene, id) {
-      if (!ready || pending) return Promise.resolve(false);
+      if (replay || !ready || pending || scene !== state?.scene_id) return Promise.resolve(false);
+      const record = gallery.get(id);
+      const item = state.incidents.find(c => c.photo_event_id === id);
+      if (record?.event.category === 'fire' && item?.status === 'cleared') return Promise.resolve(false);
       const token = epoch;
-      return enqueue(() => {
+      return enqueue(async () => {
         if (token !== epoch || scene !== state.scene_id) return false;
         const ok = gallery.retry(scene, id);
         byId('notice').textContent = ok ? 'PNG 已生成，可以下载；自动巡检不会因重试而启动。'
           : '照片生成失败或已失效，请查看照片区域。';
+        if (ok && item?.status === 'photo_pending') return reportPhoto(record, token);
         return ok;
       });
     }

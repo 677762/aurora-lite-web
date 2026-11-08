@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => {
   const value = ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
-  walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], trail: [[1,1]], trail_truncated: false, ...patch });
+  walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false, ...patch });
   // Simulated server fixtures; production renders the supplied metrics verbatim.
   if (!Object.hasOwn(patch, 'metrics')) value.metrics = {
     steps: value.steps, devices_checked: value.devices.filter(d => d.checked).length,
@@ -618,4 +618,192 @@ test('C9 POST edit/step/reset snapshots update metrics; PNG failure cannot alter
   await h.app.reset(); await flush();
   assert.deepEqual(metricText(h), ['0', '0 / 4', '0%', '0', '0', '0']);
   assert.match(h.doc.getElementById('metricsStatus').textContent, /场景 2/);
+});
+
+
+// C10: real-state cases, PNG completion and human acknowledgement.
+const incident = (status = 'photo_pending', patch = {}) => ({ id: 'F1', fire_id: 'F1', x: 3, y: 1,
+  status, photo_event_id: 1, ...patch });
+const caseState = (status = 'photo_pending', patch = {}) => fireState({ incidents: [incident(status)], ...patch });
+const caseButton = h => h.doc.getElementById('incidentList').children[0]?.children.find(c => c.tag === 'button');
+const caseText = h => h.doc.getElementById('incidentList').children.map(c => c.children.map(x => x.textContent).join(' ')).join(' ');
+
+test('C10 displays PNG and download BEFORE completion; confirms separately without clearing or recapturing', async () => {
+  let current = snapshot(), captures = 0;
+  const h = setup(async (path, options) => {
+    if (path === '/api/photo/complete') {
+      assert.equal(photos(h).length, 1);
+      assert.ok(photos(h)[0].children.some(c => c.tag === 'a' && c.download));
+      assert.deepEqual(JSON.parse(options.body), { scene_id: 1, event_id: 1 });
+      current = caseState('photographed');
+    }
+    if (path === '/api/fire/ack') {
+      assert.deepEqual(JSON.parse(options.body), { scene_id: 1, fire_id: 'F1' });
+      current = caseState('acknowledged');
+    }
+    return reply(current, path !== '/api/state');
+  });
+  const create = h.doc.createElement;
+  h.doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.toDataURL = () => { captures++; return 'data:image/png;base64,TEST'; }; return e; };
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+  assert.match(caseText(h), /已拍照/);
+  const confirm = caseButton(h); assert.match(confirm.textContent, /确认已查看/);
+  await confirm.click(); await flush(); await confirm.click(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/fire/ack').length, 1);
+  assert.match(caseText(h), /已人工确认/); assert.equal(current.fires.length, 1);
+  await h.app.refresh(); assert.equal(captures, 1);
+  assert.equal(h.calls.some(([p]) => p === '/api/fire'), false);
+});
+
+test('C10 failed report keeps exact PNG; explicit retry only, duplicate clicks serialize', async () => {
+  let current = snapshot(), reports = 0, captures = 0; const gate = deferred();
+  const h = setup(async path => {
+    if (path === '/api/photo/complete') {
+      reports++;
+      if (reports === 1) throw new TypeError('offline');
+      await gate.promise; current = caseState('photographed');
+    }
+    return reply(current, path !== '/api/state');
+  });
+  const create = h.doc.createElement;
+  h.doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.toDataURL = () => { captures++; return 'data:image/png;base64,TEST'; }; return e; };
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.equal(reports, 1); assert.equal(captures, 1); assert.match(caseButton(h).textContent, /重试上报/);
+  const png = photos(h)[0].children[0].src;
+  await h.app.refresh(); await flush(); assert.equal(reports, 1);
+  const button = caseButton(h); const a = button.click(); const b = button.click(); await flush();
+  assert.equal(reports, 2); gate.resolve(); await Promise.all([a,b]); await flush();
+  assert.equal(captures, 1); assert.equal(photos(h)[0].children[0].src, png);
+});
+
+test('C10 failed PNG never reports; explicit original-snapshot retry reports once', async () => {
+  let current = snapshot(), fail = true;
+  const h = setup(async path => { if (path === '/api/photo/complete') current = caseState('photographed'); return reply(current, path !== '/api/state'); });
+  const create = h.doc.createElement;
+  h.doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.toDataURL = () => { if (fail) throw Error('PNG blocked'); return 'data:image/png;base64,TEST'; }; return e; };
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.equal(h.calls.some(([p]) => p === '/api/photo/complete'), false);
+  fail = false; current = caseState('photo_pending', { robot: [4,4] }); await h.app.refresh(); await flush();
+  await retryButton(photos(h)[0]).click(); await flush();
+  assert.match(photoText(photos(h)[0]), /机器人 \(2, 1\)/);
+  assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+});
+
+test('C10 historical pending needs explicit capture and labels current snapshot honestly', async () => {
+  let current = caseState('photo_pending', { robot: [7,7] });
+  const h = setup(async path => { if (path === '/api/photo/complete') current = caseState('photographed'); return reply(current, path !== '/api/state'); });
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 0); assert.equal(h.calls.length, 1);
+  assert.match(caseButton(h).textContent, /当前场景补拍/);
+  await caseButton(h).click(); await flush();
+  assert.equal(photos(h).length, 1); assert.match(photoText(photos(h)[0]), /当前场景补拍/);
+  assert.match(photoText(photos(h)[0]), /机器人 \(7, 7\)/);
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+});
+
+test('C10 cleared case is terminal; detached retry cannot report or capture', async () => {
+  let current = caseState(); const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush(); const old = caseButton(h); assert.ok(old);
+  current = caseState('cleared', { fires: [] }); await h.app.refresh(); await flush();
+  await old.click(); await flush(); assert.equal(photos(h).length, 0);
+  assert.equal(h.calls.some(([p]) => p === '/api/photo/complete'), false);
+  assert.match(caseText(h), /已清除/); assert.equal(caseButton(h), undefined);
+});
+
+test('C10 replay locks pending capture and confirmation; changed case exits replay', async () => {
+  let current = caseState('photo_pending', { mode: 'paused' });
+  const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush(); const old = caseButton(h); assert.ok(old);
+  h.app.playReplay(); assert.equal(caseButton(h).disabled, true); await old.click();
+  assert.equal(h.calls.length, 1); assert.equal(photos(h).length, 0);
+  current = caseState('photographed', { mode: 'paused' }); await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('replayExit').disabled, true);
+  h.app.playReplay(); assert.equal(caseButton(h).disabled, true); await caseButton(h).click();
+  assert.equal(h.calls.some(([p]) => p === '/api/fire/ack'), false);
+});
+
+test('C10 reset waits for in-flight report, ignores late result and invalidates detached case actions', async () => {
+  let current = snapshot(); const gate = deferred();
+  const h = setup(async path => { if (path === '/api/photo/complete') return gate.promise;
+    if (path === '/api/reset') current = snapshot({ scene_id: 2 }); return reply(current, path !== '/api/state'); });
+  await h.app.refresh(); await flush(); current = caseState(); const refreshing = h.app.refresh(); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete'); const old = caseButton(h);
+  const resetting = h.app.reset(); await flush(); assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+  gate.resolve(reply(caseState('photographed'))); await Promise.all([refreshing,resetting]); await flush();
+  if (old) await old.click();
+  assert.equal(photos(h).length, 0); assert.equal(h.calls.at(-1)[0], '/api/reset');
+  assert.equal(h.doc.getElementById('incidentList').children.length, 1);
+});
+
+test('C10 malformed/missing cases rejected instead of displaying fictitious completion', () => {
+  const { validateState } = require('./app.js');
+  for (const incidents of [undefined, {}, [incident('finished')], [incident('alerted')],
+    [incident('photo_pending', { photo_event_id: null })], [incident('photographed', { x: 18 })],
+    [incident('photographed', { fire_id: 'F2' })], [incident(), incident()]]) {
+    assert.throws(() => validateState(snapshot({ incidents })));
+  }
+});
+
+
+test('C10 automatic loop waits for reporting, then schedules exactly one next step', async () => {
+  const report = deferred(); let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/start') current = snapshot({ mode: 'running' });
+    if (path === '/api/step') current = caseState('photo_pending', { mode: 'running' });
+    if (path === '/api/photo/complete') return report.promise;
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 0);
+  assert.equal(h.calls.filter(([p]) => p === '/api/step').length, 1);
+  report.resolve(reply(caseState('photographed', { mode: 'running' }))); await flush();
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 1);
+});
+
+test('C10 report failure stops automatic loop; recovery showing cleared never retries', async () => {
+  let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/start') current = snapshot({ mode: 'running' });
+    if (path === '/api/step') current = caseState('photo_pending', { mode: 'running' });
+    if (path === '/api/photo/complete') { current = caseState('cleared', { fires: [], mode: 'running' }); throw Error('已清除'); }
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick(); await flush();
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 0);
+  assert.match(caseText(h), /已清除/); assert.equal(photos(h).length, 1);
+  await h.app.refresh(); await flush(); assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+});
+
+test('C10 successful report with lost response recovers authoritative status without recapture', async () => {
+  let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/photo/complete') { current = caseState('acknowledged'); throw Error('response lost'); }
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.match(caseText(h), /已人工确认/); assert.equal(caseButton(h), undefined);
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
+  assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+});
+
+test('C10 failed acknowledgement can retry; reset invalidates detached acknowledgement', async () => {
+  let current = caseState('photographed'), attempts = 0;
+  const h = setup(async path => {
+    if (path === '/api/fire/ack') { attempts++; if (attempts === 1) throw Error('暂时失败'); current = caseState('acknowledged'); }
+    if (path === '/api/reset') current = snapshot({ scene_id: 2 });
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); const old = caseButton(h);
+  await old.click(); await flush(); assert.match(caseText(h), /待人工确认/);
+  await caseButton(h).click(); await flush(); assert.match(caseText(h), /已人工确认/);
+  await h.app.reset(); await flush(); await old.click(); assert.equal(attempts, 2);
+});
+
+test('C10 device PNG never calls fire completion or acknowledgement', async () => {
+  let current = snapshot(); const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  current = snapshot({ events: [fireEvent(1, { category: 'device', fire_id: null, device_id: 'D1' })] });
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
+  assert.equal(h.calls.some(([p]) => /photo\/complete|fire\/ack/.test(p)), false);
 });
