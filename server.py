@@ -527,7 +527,7 @@ class World:
         self.path = []
         if not already:
             self.logs.append(
-                f"火情 {fire['id']} 的安全观察点均不可达，自动巡检已安全暂停。")
+                f"火情 {fire['id']} 的安全观察点均不可达，请清理道路。")
 
     def _set_paused_device_unlocked(self, device: dict) -> None:
         already = (self.mode == "paused" and self.target == device["id"]
@@ -537,7 +537,7 @@ class World:
         self.target_kind = "device"
         self.path = []
         if not already:
-            self.logs.append(f"{device['name']} 不可达，自动巡检已安全暂停。")
+            self.logs.append(f"{device['name']} 不可达，请清理道路。")
 
     def _pause_unreachable_unlocked(self) -> None:
         self._plan_next_unlocked()
