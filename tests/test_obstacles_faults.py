@@ -149,7 +149,7 @@ class WorldObstacleReplanTests(unittest.TestCase):
 
     def test_obstacle_changes_fire_neighbor_choice(self):
         self.world.robot = [4, 4]
-        self.world.devices[3].update(x=5, y=3)  # Custom checkpoint for neighbor tie-break.
+        self.world.devices[0].update(x=5, y=3)  # Custom checkpoint for neighbor tie-break.
         self.assertTrue(self.world.fire(5, 3)[0])
         state = self.world.start()[2]
         self.assertEqual(state["target"], "F1")

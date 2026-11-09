@@ -38,6 +38,8 @@ def setUpModule():
 ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTED_STATE = {
+    "patrol": {"config": {"mode": "single", "rounds": 1, "fire_rule": "first_start", "fire_probability": 25, "rest_seconds": 10},
+               "round_id": 0, "phase": "ready", "depart_at": None, "auto_requested": False, "history": [], "deferred_fire_ids": []},
     "navigation": {"waiting": False, "trapped": False, "blocked": []},
     "scene_id": 1,
     "width": 18,

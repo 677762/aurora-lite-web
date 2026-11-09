@@ -3,7 +3,7 @@
 覆盖合同第 7 节与 D8 任务单：
 - 初始 [START]、仅真实位移追加、往返保留、失败/无位移/编辑/GET 不追加。
 - 999/1000/1001 边界、丢弃最旧点、截断后持续 true、reset 恢复。
-- 快照深隔离、并发一致性、完整巡检 32 步对应 33 点、真实 HTTP 字段。
+- 快照深隔离、并发一致性、完整巡检 72 步对应 73 点、真实 HTTP 字段。
 """
 
 import json
@@ -164,7 +164,7 @@ class WorldTrailTests(unittest.TestCase):
         state = self.world.snapshot()
         self.assertEqual(state["trail"], [[1, 1], [1, 2]])
 
-    def test_full_patrol_has_33_points_and_32_steps(self):
+    def test_full_patrol_has_73_points_and_72_steps(self):
         self.world.start()
         guard = 0
         while self.world.snapshot()["mode"] == "running" and guard < 500:
@@ -172,8 +172,8 @@ class WorldTrailTests(unittest.TestCase):
             guard += 1
         state = self.world.snapshot()
         self.assertEqual(state["mode"], "complete")
-        self.assertEqual(state["steps"], 32)
-        self.assertEqual(len(state["trail"]), 33)
+        self.assertEqual(state["steps"], 72)
+        self.assertEqual(len(state["trail"]), 73)
         self.assertFalse(state["trail_truncated"])
         self.assertEqual(state["trail"][0], [1, 1])
         self.assertEqual(state["trail"][-1], state["robot"])

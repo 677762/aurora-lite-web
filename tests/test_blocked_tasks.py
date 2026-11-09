@@ -19,21 +19,21 @@ class BlockedTasksTests(unittest.TestCase):
     def surround_d3(self):
         for p in [(3,8),(3,10),(2,9)]: self.assertTrue(self.w.obstacle(*p)[0])
 
-    def test_isolated_d3_keeps_other_three_and_never_reports_complete(self):
+    def test_isolated_d3_waits_after_first_two_and_never_reports_complete(self):
         self.surround_d3(); self.w.start(); s=self.finish_available()
-        self.assertEqual([d['id'] for d in s['devices'] if d['checked']], ['D1','D2','D4'])
+        self.assertEqual([d['id'] for d in s['devices'] if d['checked']], ['D1','D2'])
         self.assertEqual(s['mode'],'paused')
-        self.assertEqual(s['metrics']['completion_pct'],75)
+        self.assertEqual(s['metrics']['completion_pct'],50)
         self.assertTrue(s['navigation']['waiting'])
         self.assertEqual(s['navigation']['blocked'],[{'kind':'device','id':'D3'}])
         before=self.w.snapshot(); self.assertFalse(self.w.step()[0]); self.assertEqual(before,self.w.snapshot())
 
-    def test_user_partition_fire_unreachable_does_not_block_left_devices(self):
+    def test_partition_stops_at_d2_without_skipping_to_d3(self):
         for y in [0,1,6,7,8,9,10,11]: self.w.obstacle(6,y)
         self.w.fire(14,9); s=self.w.start()[2]
         self.assertEqual((s['mode'],s['target']),('running','D1'))
         s=self.finish_available()
-        self.assertEqual([d['id'] for d in s['devices'] if d['checked']],['D1','D3'])
+        self.assertEqual([d['id'] for d in s['devices'] if d['checked']],['D1'])
         self.assertEqual(s['events'],[])
         self.assertFalse(s['fires'][0]['observed'])
         self.assertTrue(s['navigation']['waiting'])
@@ -51,7 +51,7 @@ class BlockedTasksTests(unittest.TestCase):
         self.surround_d3(); self.w.start(); self.finish_available(); self.w.pause()
         self.assertFalse(self.w.snapshot()['navigation']['waiting'])
         s=self.w.obstacle(3,8)[2]; self.assertEqual(s['mode'],'paused')
-        self.assertEqual(s['metrics']['devices_checked'],3)
+        self.assertEqual(s['metrics']['devices_checked'],2)
 
     def test_robot_trapped_then_one_exit_resumes(self):
         self.w.start()
@@ -66,17 +66,17 @@ class BlockedTasksTests(unittest.TestCase):
         s=self.w.start()[2]; self.assertTrue(s['navigation']['waiting']); self.assertFalse(s['navigation']['trapped'])
         self.assertEqual(s['steps'],0); self.assertEqual(s['path'],[])
 
-    def test_restored_fire_preempts_normal_task_and_keeps_safe_cell(self):
+    def test_restored_fire_does_not_preempt_earlier_checkpoint(self):
         self.surround_d3(); self.w.fire(3,9); s=self.w.start()[2]
         self.assertEqual(s['target'],'D1')
-        s=self.w.obstacle(3,8)[2]; self.assertEqual((s['target_kind'],s['target']),('fire','F1'))
+        s=self.w.obstacle(3,8)[2]; self.assertEqual((s['target_kind'],s['target']),('device','D1'))
         s=self.finish_available(); self.assertEqual(s['mode'],'complete'); self.assertNotIn([3,9],s['trail'])
 
-    def test_reachable_fire_still_precedes_ordinary_checkpoints(self):
+    def test_later_reachable_fire_cannot_skip_current_blocked_checkpoint(self):
         self.surround_d3(); self.w.fire(3,9); self.w.fire(14,9)
-        s=self.w.start()[2]; self.assertEqual(s['target'],'F2')
-        s=self.finish_available(); self.assertEqual(s['metrics']['devices_checked'],3)
-        self.assertEqual([f['observed'] for f in s['fires']],[False,True])
+        s=self.w.start()[2]; self.assertEqual(s['target'],'D1')
+        s=self.finish_available(); self.assertEqual(s['metrics']['devices_checked'],2)
+        self.assertEqual([f['observed'] for f in s['fires']],[False,False])
 
     def test_reset_and_manual_move_cancel_waiting(self):
         self.surround_d3(); self.w.start(); self.finish_available()

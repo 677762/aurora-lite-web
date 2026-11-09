@@ -2,9 +2,9 @@
 
 覆盖合同第 2—5、11 节与 D5 任务单：
 - /api/fire 严格参数、切换增删、ID 不复用；/api/random-fire 候选集合与无候选。
-- 未观察火情优先于设备；同距离按数字 ID；安全邻格按 (y,x) 决胜；阻挡/不可达暂停。
+- 按检查点顺序处理火情；安全邻格按 (y,x) 决胜；当前点不可达等待。
 - 观察事件结构与混合编号；observed 火仍禁行；start/编辑/GET/手动移动不观察。
-- 编辑后即时重规划与模式转换；complete 需设备全 checked 且火情全 observed。
+- 编辑后即时重规划与模式转换；complete 需本轮检查完成且实际返程；已过点新火情下轮处理。
 - HTTP 校验、边界、错误方法与既有请求体/HEAD/keep-alive 行为。
 """
 
@@ -42,14 +42,14 @@ def candidate_cells(world):
 
 
 def checkpoint_at(world, x, y):
-    """Custom checkpoint fixture preserves geometric planning edge cases.
+    """A pending first checkpoint for geometry tests; later anchors follow it.
 
-    These checked targets only anchor a fire; the original pending device tasks
-    remain intact. Default four-checkpoint behavior is tested separately.
+    Fixed-order production scenes are covered by test_patrol_cycles. No checked
+    point is made a priority fire target: observation must be its ordered visit.
     """
     if not any((d["x"], d["y"]) == (x, y) for d in world.devices):
-        world.devices.append(dict(id=f"T{len(world.devices)+1}", name="测试检查点",
-                                  x=x, y=y, checked=True, fault=False))
+        identifier = "T0" if not any(d["id"] == "T0" for d in world.devices) else f"T{len(world.devices)+1}"
+        world.devices.append(dict(id=identifier, name="测试检查点", x=x, y=y, checked=False, fault=False))
 
 
 class FirstChoice:
@@ -134,7 +134,7 @@ class WorldFirePlanningTests(unittest.TestCase):
     def setUp(self):
         self.world = World()
 
-    def test_unobserved_fire_beats_nearer_device(self):
+    def test_first_checkpoint_fire_keeps_its_order_even_if_farther(self):
         checkpoint_at(self.world, 10, 1)
         self.world.fire(10, 1)
         ok, _, state = self.world.start()
@@ -145,14 +145,16 @@ class WorldFirePlanningTests(unittest.TestCase):
         self.assertEqual(state["steps"], 0)
         self.assertFalse(state["fires"][0]["observed"])
 
-    def test_fire_ids_tie_break_by_numeric_order(self):
+    def test_checkpoint_order_overrides_fire_id_order(self):
         self.world.fires = [
             {"id": "F10", "x": 1, "y": 3, "observed": False},
             {"id": "F2", "x": 3, "y": 1, "observed": False},
         ]
+        self.world.devices = [dict(id="D1", name="一", x=1, y=3, checked=False, fault=False),
+                              dict(id="D2", name="二", x=3, y=1, checked=False, fault=False)]
         ok, _, state = self.world.start()
         self.assertTrue(ok)
-        self.assertEqual(state["target"], "F2")
+        self.assertEqual(state["target"], "F10")
 
     def test_fire_neighbor_tie_breaks_by_y_then_x(self):
         self.world.robot = [8, 6]
@@ -176,6 +178,7 @@ class WorldFirePlanningTests(unittest.TestCase):
             {"id": "F1", "x": 7, "y": 5, "observed": False},
             {"id": "F2", "x": 8, "y": 5, "observed": False},
         ]
+        checkpoint_at(other, 7, 5)
         state = other.start()[2]
         self.assertEqual(state["target"], "F1")
         self.assertEqual(state["path"][-1], [7, 6])
@@ -185,9 +188,9 @@ class WorldFirePlanningTests(unittest.TestCase):
         self.world.obstacles = [[5, 4], [6, 5], [5, 6], [4, 5]]
         checkpoint_at(self.world, 5, 5)
         self.world.fire(5, 5)
-        # No ordinary work remains: only the unreachable fire can be pending.
+        # Only this ordered checkpoint is pending; its safe neighbors are blocked.
         for device in self.world.devices:
-            device["checked"] = True
+            device["checked"] = device["id"] != "T0"
         ok, message, state = self.world.start()
         self.assertTrue(ok)
         self.assertEqual(state["mode"], "paused")
@@ -203,8 +206,8 @@ class WorldFirePlanningTests(unittest.TestCase):
             {"id": "F2", "x": 5, "y": 5, "observed": False},
         ]
         self.world.obstacles = [[5, 4], [6, 5], [5, 6], [4, 5]]
-        for device in self.world.devices:
-            device["checked"] = True
+        self.world.devices = [dict(id="D1", name="一", x=2, y=2, checked=False, fault=False),
+                              dict(id="D2", name="二", x=5, y=5, checked=False, fault=False)]
         self.world.start()
         ok, _, state = self.world.step()
         self.assertTrue(ok)
@@ -264,7 +267,7 @@ class WorldObservationTests(unittest.TestCase):
         self.assertEqual(state["robot"], [5, 6])
         self.assertEqual(state["events"], [{
             "id": 1,
-            "type": "photo_required",
+            "type": "photo_required", "round_id": 1,
             "category": "fire",
             "fire_id": "F1",
             "device_id": None,
@@ -305,6 +308,8 @@ class WorldObservationTests(unittest.TestCase):
         self.assertEqual(state["fires"][0]["id"], "F2")
 
     def test_step_takes_one_cell_and_observes_only_target(self):
+        self.world.devices = [dict(id="D1", name="一", x=5, y=5, checked=False, fault=False),
+                              dict(id="D2", name="二", x=10, y=10, checked=False, fault=False)]
         self.world.fires = [
             {"id": "F1", "x": 5, "y": 5, "observed": False},
             {"id": "F2", "x": 10, "y": 10, "observed": False},
@@ -384,7 +389,11 @@ class WorldFireEditTransitionTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(state["mode"], "running")
         self.assertEqual(state["target_kind"], "device")
-        self.assertEqual(state["target"], "D1")
+        # Clearing the fire keeps its current ordered checkpoint pending.
+        self.assertEqual(state["target"], "T0")
+        self.assertEqual(state["path"][-1], [5, 5])
+        self.assertEqual(state["steps"], 0)
+        self.assertFalse(any(d["checked"] for d in state["devices"]))
 
     def test_complete_plus_new_fire_requires_start(self):
         for device in self.world.devices:
@@ -409,9 +418,13 @@ class WorldFireEditTransitionTests(unittest.TestCase):
         checkpoint_at(self.world, 5, 5)
         ok, _, state = self.world.fire(5, 5)
         self.assertTrue(ok)
-        self.assertEqual(state["mode"], "complete")
-        self.assertIsNone(state["target"])
-        self.assertEqual(state["path"], [])
+        self.assertEqual(state["mode"], "running")
+        self.assertEqual(state["target"], "T0")
+        self.assertTrue(state["path"])
+        while self.world.mode == "running":
+            self.world.step()
+        self.assertEqual(self.world.mode, "complete")
+        self.assertEqual(self.world.robot, [1, 1])
 
     def test_idle_and_paused_keep_mode_with_new_fire(self):
         idle = World()
@@ -432,7 +445,7 @@ class WorldFireEditTransitionTests(unittest.TestCase):
 
     def test_running_with_unreachable_fire_continues_reachable_device(self):
         self.world.start()
-        checkpoint_at(self.world, 10, 10)
+        self.world.devices[3].update(x=10, y=10)
         self.world.fire(10, 10)
         self.world.obstacles = [[10, 9], [11, 10], [10, 11], [9, 10]]
         state = self.world.step()[2]

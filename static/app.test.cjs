@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => {
-  const value = ({ navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+  const value = ({ patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
   walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false, ...patch });
   // Simulated server fixtures; production renders the supplied metrics verbatim.
   if (!Object.hasOwn(patch, 'metrics')) value.metrics = {
@@ -18,6 +18,8 @@ const snapshot = (patch = {}) => {
 const reply = (state, post = true) => ({ ok: true, json: async () => post ? { ok: true, state } : state });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
+const patrol = (patch = {}) => ({config: {mode:'cycle', rounds:3, fire_rule:'per_round', fire_probability:25, rest_seconds:10},
+  round_id:1, phase:'active', depart_at:null, auto_requested:true, history:[], deferred_fire_ids:[], ...patch});
 function setup(fetchApi) {
   const ids = new Map(), keys = {}, timers = new Map(); let seq = 0;
   const ctxCalls = [];
@@ -42,6 +44,144 @@ function setup(fetchApi) {
   };
   return { app, doc, dirs, keys, calls, timers, tick, ctxCalls };
 }
+
+test('cycle returns home, prepares next round then waits ten seconds before departure', async () => {
+  const h = setup(async path => reply(snapshot({mode: path === '/api/state' ? 'idle' : path === '/api/start' ? 'running' :
+    path === '/api/patrol/next' ? 'paused' : 'complete', patrol: patrol(path === '/api/patrol/next'
+      ? {round_id:2, phase:'resting', depart_at:Date.now()+10000}
+      : path === '/api/step' ? {phase:'finished'} : {})}), path !== '/api/state'));
+  await h.app.refresh(); await h.app.start(); await flush(); await h.tick();
+  await h.tick(0);
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {scene_id:1, round_id:1});
+  assert.equal(h.calls.at(-1)[0], '/api/patrol/next');
+  const rest = [...h.timers.values()].find(t => t.ms > 9900 && t.ms <= 10000);
+  assert.ok(rest, 'a ten second rest is scheduled');
+  assert.match(h.doc.getElementById('patrolStatus').textContent, /停靠/);
+  const count = h.calls.length;
+  await h.app.pause(); await flush(); rest.fn(); await flush();
+  assert.equal(h.calls.length, count+1, 'stale rest callback cannot depart after pause');
+});
+
+test('configuration is saved before first start and fire information is not an alarm', async () => {
+  let config = {mode:'single', rounds:1, fire_rule:'first_start', fire_probability:25, rest_seconds:10};
+  const h = setup(async (path, options) => {
+    if (path === '/api/patrol/config') config = JSON.parse(options.body);
+    return reply(snapshot({mode:path === '/api/start' ? 'running':'idle',
+      patrol:patrol({config, round_id:path === '/api/start' ? 1:0, phase:path === '/api/start' ? 'active':'ready'})}), path !== '/api/state');
+  });
+  await h.app.refresh(); await flush();
+  h.doc.getElementById('patrolMode').value = 'cycle';
+  h.doc.getElementById('patrolRounds').value = '3';
+  h.doc.getElementById('fireRule').value = 'per_round';
+  await h.app.start(); await flush();
+  assert.deepEqual(h.calls.map(([p]) => p), ['/api/state','/api/patrol/config','/api/start']);
+  assert.equal(config.rest_seconds, 10);
+  assert.doesNotMatch(h.doc.getElementById('fireAlert').textContent, /报警/);
+  assert.equal(h.doc.getElementById('patrolConfig').disabled, true);
+  await h.app.pause();
+});
+
+test('rest expires into one start, then resumes the ordinary serial step loop', async () => {
+  let departed = false;
+  const h = setup(async path => {
+    if (path === '/api/patrol/depart') departed = true;
+    return reply(snapshot({mode:departed ? 'running':'paused', patrol:patrol({round_id:2,
+      phase:departed ? 'active':'resting', depart_at:departed ? null:Date.now()+10000})}), path !== '/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  const rest = [...h.timers].find(([, t]) => t.ms > 9900);
+  assert.ok(rest); h.timers.delete(rest[0]); rest[1].fn(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/patrol/depart').length, 1);
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {scene_id:1,round_id:2});
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), [400]);
+  rest[1].fn(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/patrol/depart').length, 1);
+  await h.app.pause();
+});
+
+test('cycle waits for photo completion before next round and preserves the round-labelled PNG', async () => {
+  const reported = deferred(); let after = false;
+  const event = {id:1,type:'photo_required',round_id:1,category:'fire',fire_id:'F1',device_id:null,name:'火情 F1',x:3,y:2};
+  const h = setup(async path => {
+    if (path === '/api/photo/complete') return reported.promise;
+    if (path === '/api/step') after = true;
+    return reply(snapshot({mode:after ? 'complete':path === '/api/start' ? 'running':'idle',
+      events:after ? [event]:[], incidents:after ? [{id:'F1',fire_id:'F1',x:3,y:2,status:'photo_pending',photo_event_id:1}]:[],
+      patrol:patrol({phase:after ? 'finished':'active'})}), path !== '/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await h.tick();
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+  assert.equal(h.calls.some(([p]) => p === '/api/patrol/next'), false);
+  const done = snapshot({mode:'complete',events:[event],incidents:[{id:'F1',fire_id:'F1',x:3,y:2,status:'photographed',photo_event_id:1}],patrol:patrol({phase:'finished'})});
+  reported.resolve(reply(done)); await flush();
+  assert.ok([...h.timers.values()].some(t => t.ms === 0));
+  const figure = h.doc.getElementById('photos').children[0];
+  assert.match(figure.children.find(c => c.tag === 'figcaption').textContent, /第 1 轮/);
+  await h.app.pause();
+});
+
+test('external round changes stop the current page instead of stepping the next round', async () => {
+  const h = setup(async path => reply(snapshot({mode:'running',patrol:patrol({round_id:path === '/api/step' ? 2:1})}), path !== '/api/state'));
+  await h.app.refresh(); await h.app.start(); await h.tick();
+  assert.equal(h.timers.size, 0);
+  assert.match(h.doc.getElementById('notice').textContent, /轮次已在其他页面变化/);
+});
+
+test('editing the map preserves unsaved patrol settings until start saves them', async () => {
+  const h = setup(async path => reply(snapshot(), path !== '/api/state'));
+  await h.app.refresh();
+  const mode = h.doc.getElementById('patrolMode'); mode.value = 'cycle'; mode.change();
+  h.doc.getElementById('patrolRounds').value = '5';
+  h.doc.getElementById('fireProbability').value = '60';
+  await h.app.obstacle(2, 2); await flush();
+  assert.equal(mode.value, 'cycle');
+  assert.equal(h.doc.getElementById('patrolRounds').value, '5');
+  assert.equal(h.doc.getElementById('fireProbability').value, '60');
+});
+
+test('final round stops, shows independent summaries and labels the return destination', async () => {
+  const history = [{round_id:1, steps:72, end_robot:[1,1], devices:[], fires:[], event_ids:[]}];
+  const h = setup(async path => reply(snapshot({mode:path === '/api/step' ? 'complete':'running',
+    target:path === '/api/step' ? null:'START', target_kind:path === '/api/step' ? null:'home',
+    patrol:patrol({round_id:3, phase:path === '/api/step' ? 'finished':'active', history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.match(h.doc.getElementById('target').textContent, /初始位置/);
+  await h.app.start(); await h.tick();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.doc.getElementById('roundHistory').children.length, 1);
+});
+
+test('round history keeps observed fire counts and case attribution after manual clearing', async () => {
+  const events = [fireEvent(1, {round_id:1}), fireEvent(2, {round_id:1, category:'device', fire_id:null, device_id:'D1'}),
+    fireEvent(3, {round_id:2, fire_id:'F2'})];
+  const history = [{round_id:1, steps:72, end_robot:[1,1], devices:[], fires:[], event_ids:[1,2]}];
+  const h = setup(async path => reply(snapshot({events, incidents:[incident('cleared')],
+    patrol:patrol({round_id:2, history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.match(h.doc.getElementById('roundHistory').children[0].children[1].textContent, /1 处火情已观察 · 2 个拍照事件/);
+  assert.match(caseText(h), /第 1 轮归档/);
+});
+
+test('a deferred fire case belongs to the round that observed it, not its earlier unobserved archive', async () => {
+  const fire = {id:'F1',x:3,y:1,observed:false};
+  const history = [
+    {round_id:1,steps:72,end_robot:[1,1],devices:[],fires:[fire],event_ids:[]},
+    {round_id:2,steps:66,end_robot:[1,1],devices:[],fires:[],event_ids:[1]}
+  ];
+  const h = setup(async path => reply(snapshot({events:[fireEvent(1,{round_id:2})], incidents:[incident('cleared')],
+    patrol:patrol({round_id:2,phase:'finished',history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.match(caseText(h), /第 2 轮归档/);
+  assert.doesNotMatch(caseText(h), /第 1 轮归档/);
+});
+
+test('a newly observed deferred fire is not labelled archived before its observation round returns home', async () => {
+  const history = [{round_id:1,steps:72,end_robot:[1,1],devices:[],fires:[{id:'F1',x:3,y:1,observed:false}],event_ids:[]}];
+  const h = setup(async path => reply(caseState('photographed', {events:[fireEvent(1,{round_id:2})],
+    patrol:patrol({round_id:2,history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.doesNotMatch(caseText(h), /第 1 轮归档|本案属于归档轮次/);
+});
 test('loads authoritative state; manual button posts exact direction and renders returned counts', async () => {
   const h = setup(async (path, options) => path === '/api/state' ? reply(snapshot(), false) :
     reply(snapshot({ robot: [2, 1], steps: 8 })));

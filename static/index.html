@@ -34,7 +34,7 @@
         <button type="button" id="randomFire" class="danger">随机检查点起火</button>
       </fieldset>
       <p class="hint">火情仅发生在 D1–D4 检查点。“随机检查点起火”每次随机新增一处；已起火或机器人占用的检查点不参与。</p>
-      <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
+      <p id="fireAlert" class="fire-alert" role="status" hidden>火情提示：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
       <canvas id="map" width="720" height="480" aria-label="18 列 12 行二维巡检地图" aria-describedby="mapHint mapDescription">
         巡检地图使用 Canvas 显示。机器人坐标及设备状态也会以文字展示。
       </canvas>
@@ -53,7 +53,19 @@
           <p>运行状态：<strong id="mode">未接入</strong></p>
         </div>
         <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
-        <p class="hint">每个场景首次开始时，各可用检查点独立以 25% 概率起火；可能全部正常或多点起火。暂停后继续不重抽，重置后重新判定。安全邻格检查、拍照后继续巡检，无需等待人工确认。</p>
+        <p class="hint">固定路线：初始位置 → 1 → 2 → 3 → 4 → 初始位置。火情不插队，到点安全拍照后继续；当前点受阻就等待，不跳号。开始时应用下方配置。</p>
+        <fieldset id="patrolConfig" disabled>
+          <legend>巡检与事件规则</legend>
+          <label for="patrolMode">巡检模式</label>
+          <select id="patrolMode"><option value="single">单轮巡检</option><option value="cycle">周期巡检</option></select>
+          <label for="patrolRounds">总轮数（1–20）</label><input id="patrolRounds" type="number" min="1" max="20" step="1" value="1">
+          <label for="fireRule">自动火情规则</label>
+          <select id="fireRule"><option value="first_start">仅首次启动抽取</option><option value="per_round">每轮独立抽取</option><option value="off">关闭自动火情</option></select>
+          <label for="fireProbability">每个可用检查点起火概率（%）</label><input id="fireProbability" type="number" min="0" max="100" step="1" value="25">
+          <label for="restSeconds">轮间停靠（秒）</label><input id="restSeconds" type="number" min="0" max="60" step="1" value="10">
+          <p class="hint">周期模式默认 3 轮、每点 25%、停靠 10 秒。回到起点后准备下一轮火情，停靠结束再出发；暂停继续不重抽。启动后配置锁定，重置后可修改。</p>
+        </fieldset>
+        <p id="patrolStatus" role="status">正在读取轮次…</p>
         <fieldset id="autoControls" disabled aria-describedby="notice">
           <legend>自动巡检</legend>
           <div class="row">
@@ -85,6 +97,12 @@
         <div id="devices" class="devices">
           <p class="empty">设备状态未接入。</p>
         </div>
+      </section>
+
+      <section class="card" aria-labelledby="roundHistoryTitle">
+        <h2 id="roundHistoryTitle">每轮巡检结果</h2>
+        <div id="roundHistory"><p class="empty">尚无已完成轮次。</p></div>
+        <p class="hint">换轮保留记录；结果保存在当前服务进程内，重置或服务重启后清空。照片保存在当前页面，换轮保留，重载后需依靠已下载文件。</p>
       </section>
 
       <section class="card" aria-labelledby="photosTitle">

@@ -145,14 +145,15 @@ class CheckpointFireTests(unittest.TestCase):
         self.world.fire(3, 2)
         self.world.fire(3, 2)
         state = self.world.step()[2]
-        self.assertEqual([e['category'] for e in state['events']], ['fire', 'device', 'fire'])
+        self.assertEqual([e['category'] for e in state['events']], ['fire', 'device'])
         self.assertEqual(state['metrics']['devices_checked'], 1)
+        self.assertEqual(state['patrol']['deferred_fire_ids'], ['F2'])
 
     def test_unreachable_checkpoint_still_pauses_safely(self):
         self.world.fire(3, 2)
         self.world.obstacles = [[3,1], [4,2], [3,3], [2,2]]
         state = self.world.start()[2]
-        self.assertEqual(state['mode'], 'running')
+        self.assertEqual(state['mode'], 'paused')
         for _ in range(150):
             if state['mode'] != 'running':
                 break
@@ -161,15 +162,15 @@ class CheckpointFireTests(unittest.TestCase):
         self.assertTrue(state['navigation']['waiting'])
         self.assertEqual(state['path'], [])
         self.assertEqual(state['events'], [])
-        self.assertEqual([d['checked'] for d in state['devices']], [False, True, True, True])
+        self.assertEqual([d['checked'] for d in state['devices']], [False, False, False, False])
 
-    def test_zero_fire_roll_preserves_original_32_step_patrol(self):
+    def test_zero_fire_roll_preserves_ordered_72_step_round_trip(self):
         self.world.start()
         for _ in range(100):
             state = self.world.snapshot()
             if state['mode'] != 'running': break
             self.world.step()
-        self.assertEqual((state['mode'], state['steps']), ('complete', 32))
+        self.assertEqual((state['mode'], state['steps']), ('complete', 72))
         self.assertEqual(state['fires'], [])
-        self.assertEqual(len(state['trail']), 33)
+        self.assertEqual(len(state['trail']), 73)
         self.assertEqual(state['metrics']['completion_pct'], 100)

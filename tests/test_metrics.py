@@ -383,9 +383,9 @@ class MetricsHttpTests(unittest.TestCase):
             self.post_json("/api/step", {})
             guard += 1
         state = self.world.snapshot()
-        self.assertEqual(state["steps"], 32)
-        self.assertEqual(len(state["trail"]), 33)
-        self.assertEqual(state["metrics"]["steps"], 32)
+        self.assertEqual(state["steps"], 72)
+        self.assertEqual(len(state["trail"]), 73)
+        self.assertEqual(state["metrics"]["steps"], 72)
         self.assertEqual(state["metrics"]["devices_checked"], 4)
         self.assertEqual(state["metrics"]["completion_pct"], 100)
         self.assertEqual(state["metrics"]["replans"], 0)

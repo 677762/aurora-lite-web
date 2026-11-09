@@ -100,15 +100,14 @@ class WorldAutoInspectionTests(unittest.TestCase):
         self.assertEqual(state["steps"], 0)
         self.assertTrue(any("不可达" in line for line in state["logs"]))
 
-    def test_start_skips_unreachable_devices(self):
+    def test_start_waits_for_first_unreachable_device(self):
         # 用动态障碍围住 D1，使它不可达，其余设备仍可达。
         self.world.obstacles = [[2, 2], [3, 1], [4, 2], [3, 3]]
-        expected = reachable_target(self.world)
         ok, _, state = self.world.start()
         self.assertTrue(ok)
-        self.assertEqual(state["mode"], "running")
-        self.assertNotEqual(state["target"], "D1")
-        self.assertEqual(state["target"], expected)
+        self.assertEqual(state["mode"], "paused")
+        self.assertEqual(state["target"], "D1")
+        self.assertEqual(state["path"], [])
 
     def test_start_tie_breaks_by_numeric_device_id(self):
         self.world.devices = [
@@ -166,9 +165,9 @@ class WorldAutoInspectionTests(unittest.TestCase):
         self.assertTrue(all(device["checked"] for device in final["devices"]))
         self.assertEqual(final["target"], None)
         self.assertEqual(final["path"], [])
-        self.assertEqual(checked_order, ["D1", "D3", "D4", "D2"])
+        self.assertEqual(checked_order, ["D1", "D2", "D3", "D4"])
         self.assertEqual(final["steps"], moves)
-        self.assertEqual(final["steps"], 32)
+        self.assertEqual(final["steps"], 72)
 
     def test_arrival_checks_device_and_plans_next_without_extra_move(self):
         self.world.start()
@@ -180,7 +179,7 @@ class WorldAutoInspectionTests(unittest.TestCase):
         d1 = next(device for device in state["devices"] if device["id"] == "D1")
         self.assertTrue(d1["checked"])
         self.assertEqual(state["steps"], 3)
-        self.assertEqual(state["target"], "D3")
+        self.assertEqual(state["target"], "D2")
         self.assertEqual(state["events"], [])
 
     def test_start_at_target_checks_without_moving(self):
@@ -195,7 +194,7 @@ class WorldAutoInspectionTests(unittest.TestCase):
         self.assertTrue(d1["checked"])
         self.assertEqual(state["steps"], 0)
         self.assertEqual(state["robot"], [3, 2])
-        self.assertEqual(state["target"], "D3")
+        self.assertEqual(state["target"], "D2")
 
     def test_pause_is_idempotent(self):
         self.world.start()
@@ -254,7 +253,7 @@ class WorldAutoInspectionTests(unittest.TestCase):
             self.assertTrue(ok, message)
         self.assertEqual(state["events"], [{
             "id": 1,
-            "type": "photo_required",
+            "type": "photo_required", "round_id": 1,
             "category": "device",
             "fire_id": None,
             "device_id": "D1",
@@ -288,7 +287,7 @@ class WorldAutoInspectionTests(unittest.TestCase):
         self.assertEqual([event["device_id"] for event in events], ["D1", "D2"])
         self.assertEqual([event["id"] for event in events], [1, 2])
         for event in events:
-            self.assertEqual(set(event), {"id", "type", "category", "fire_id",
+            self.assertEqual(set(event), {"id", "type", "round_id", "category", "fire_id",
                                           "device_id", "name", "x", "y"})
             self.assertEqual(event["category"], "device")
             self.assertIsNone(event["fire_id"])
@@ -541,7 +540,7 @@ class AutoInspectionHttpTests(unittest.TestCase):
         final = self.world.snapshot()
         self.assertEqual(final["mode"], "complete")
         self.assertTrue(all(device["checked"] for device in final["devices"]))
-        self.assertEqual(final["steps"], 32)
+        self.assertEqual(final["steps"], 72)
         self.assertEqual(final["events"], [])
 
     def test_unknown_future_path_still_404(self):

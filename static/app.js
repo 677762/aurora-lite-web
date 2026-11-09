@@ -3,7 +3,7 @@
   'use strict';
   const CELL = 40;
   const MODES = { idle: '待机', running: '巡检中', paused: '已暂停', complete: '已完成' };
-  const CASE_STATUS = { alerted: '已报警／待观察', photo_pending: '待完成拍照',
+  const CASE_STATUS = { alerted: '火情标记／待巡检', photo_pending: '待完成拍照',
     photographed: '已拍照／待人工确认', acknowledged: '已人工确认', cleared: '已清除' };
   const integer = value => Number.isSafeInteger(value) && value >= 0;
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -38,7 +38,7 @@
       Array.isArray(state.fires) && state.fires.every(item => object(item) &&
         typeof item.id === 'string' && point([item.x, item.y]) && typeof item.observed === 'boolean') &&
       ((state.target === null && state.target_kind === null) ||
-        (typeof state.target === 'string' && ['device', 'fire'].includes(state.target_kind))) &&
+        (typeof state.target === 'string' && ['device', 'fire', 'home'].includes(state.target_kind))) &&
       Array.isArray(state.logs) && state.logs.every(line => typeof line === 'string') && Array.isArray(state.events) && state.events.every((event, index) =>
         photoEvent(event) && (index === 0 || state.events[index - 1].id < event.id));
     if (!valid) throw new Error('后端状态格式不正确');
@@ -61,8 +61,23 @@
     const n = state.navigation;
     if (!object(n) || typeof n.waiting !== 'boolean' || typeof n.trapped !== 'boolean' ||
         (n.waiting && state.mode !== 'paused') || !Array.isArray(n.blocked) ||
-        !n.blocked.every(t => object(t) && typeof t.id === 'string' && ['fire','device'].includes(t.kind))) {
+        !n.blocked.every(t => object(t) && typeof t.id === 'string' && ['fire','device','home'].includes(t.kind))) {
       throw new Error('后端通行状态缺失或格式不正确');
+    }
+    const p = state.patrol, c = p?.config;
+    if (!object(p) || !object(c) || !['single','cycle'].includes(c.mode) ||
+        !integer(c.rounds) || c.rounds < 1 || c.rounds > 20 || (c.mode === 'single' && c.rounds !== 1) ||
+        !['off','first_start','per_round'].includes(c.fire_rule) || !integer(c.fire_probability) || c.fire_probability > 100 ||
+        !integer(c.rest_seconds) || c.rest_seconds > 60 || !integer(p.round_id) || p.round_id > c.rounds ||
+        !['ready','active','resting','finished'].includes(p.phase) || typeof p.auto_requested !== 'boolean' ||
+        (p.phase === 'resting' ? !integer(p.depart_at) : p.depart_at !== null) ||
+        !Array.isArray(p.deferred_fire_ids) || !p.deferred_fire_ids.every(id => typeof id === 'string') ||
+        !Array.isArray(p.history) || p.history.length > c.rounds || !p.history.every(r => object(r) &&
+          integer(r.round_id) && r.round_id > 0 && integer(r.steps) && point(r.end_robot) &&
+          Array.isArray(r.devices) && r.devices.every(d => object(d) && typeof d.id === 'string' && typeof d.checked === 'boolean') &&
+          Array.isArray(r.fires) && r.fires.every(f => object(f) && typeof f.id === 'string' && typeof f.observed === 'boolean') &&
+          Array.isArray(r.event_ids) && r.event_ids.every(integer))) {
+      throw new Error('后端轮次状态缺失或格式不正确');
     }
     return state;
   }
@@ -99,6 +114,8 @@
         ctx.stroke(); ctx.setLineDash([]);
       }
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#d0e9f5'; ctx.font = 'bold 10px sans-serif';
+      ctx.fillText('起点', CELL + 20, CELL + 9, 32);
       for (const item of state.devices) {
         const x = item.x * CELL, y = item.y * CELL;
         ctx.fillStyle = item.fault ? '#663447' : item.checked ? '#1f615b' : '#294f79';
@@ -180,7 +197,7 @@
       byId('metricPhotoRequests').textContent = String(m.fire_photos_requested);
       byId('metricReplans').textContent = String(m.replans);
       byId('metricsStatus').textContent = `场景 ${state.scene_id} · 后端当前快照。回放只展示历史位置，指标保持真实状态。`;
-      byId('target').textContent = state.target === null ? '无' : `${state.target_kind === 'fire' ? '火点' : '设备'} ${state.target}`;
+      byId('target').textContent = state.target === null ? '无' : state.target_kind === 'home' ? '返回初始位置' : `${state.target_kind === 'fire' ? '火点' : '设备'} ${state.target}`;
       byId('fireAlert').hidden = state.fires.length === 0;
       byId('mapDescription').textContent = `机器人坐标 (${state.robot.join(', ')})；固定墙 ${state.walls.length} 格、障碍 ${state.obstacles.length} 格、火点 ${state.fires.length} 个。坐标从左上角 (0, 0) 起。火点始终禁行；已发观察事件不代表拍照成功或人工确认。`;
       byId('mapHint').textContent = `18 列 × 12 行 · 场景 ${state.scene_id} · 已读取后端快照`;
@@ -237,7 +254,7 @@
         figure.dataset.eventId = String(record.event.id);
         const caption = doc.createElement('figcaption');
         const event = record.event;
-        caption.textContent = `${event.name} · 场景 ${scene} / 事件 ${event.id} · 目标 (${event.x}, ${event.y}) · ` +
+        caption.textContent = `${event.name} · 第 ${event.round_id ?? record.snapshot.patrol.round_id} 轮 · 场景 ${scene} / 事件 ${event.id} · 目标 (${event.x}, ${event.y}) · ` +
           `机器人 (${record.snapshot.robot.join(', ')})。${record.historical ? '用户主动使用当前场景补拍，并非事件发生时的原始画面。' : '发现事件时的二维仿真快照。'}`;
         if (record.png) {
           const image = doc.createElement('img'); image.src = record.png;
@@ -338,7 +355,7 @@
 
     const replaySignature = value => JSON.stringify(['scene_id', 'robot', 'mode', 'steps',
       'walls', 'obstacles', 'fires', 'devices', 'target', 'target_kind', 'path', 'logs', 'events',
-      'trail', 'trail_truncated', 'metrics', 'incidents', 'navigation'].map(key => value[key]));
+      'trail', 'trail_truncated', 'metrics', 'incidents', 'navigation', 'patrol'].map(key => value[key]));
     function replayUI() {
       const eligible = ready && !pending && !automatic && state && ['paused', 'complete'].includes(state.mode);
       byId('replayPlay').disabled = !eligible || !!replay?.playing;
@@ -415,6 +432,7 @@
     function controls() {
       byId('autoControls').disabled = !state || !!replay;
       byId('manualControls').disabled = !ready || !!replay || pending > 0 || automatic || state?.mode === 'running';
+      byId('patrolConfig').disabled = !ready || !!replay || pending > 0 || state?.patrol.round_id > 0;
       byId('start').disabled = !ready || !!replay || pending > 0 || automatic;
       // Interruption remains available while a step or start is in flight.
       byId('pause').disabled = !state || !!replay;
@@ -435,21 +453,64 @@
       renderCases();
       replayUI();
     }
+    const configIds = ['patrolMode','patrolRounds','fireRule','fireProbability','restSeconds'];
+    let displayedConfig = null;
+    function readPatrolConfig() {
+      const numbers = ['patrolRounds','fireProbability','restSeconds'].map(id => byId(id).value);
+      if (numbers.some(v => !/^\d+$/.test(v))) {
+        byId('notice').textContent = '轮数、概率和停靠秒数须填写整数。'; return null;
+      }
+      return {mode:byId('patrolMode').value, rounds:Number(numbers[0]), fire_rule:byId('fireRule').value,
+        fire_probability:Number(numbers[1]), rest_seconds:Number(numbers[2])};
+    }
+    function renderPatrol() {
+      const p = state.patrol, c = p.config;
+      const values = [c.mode,c.rounds,c.fire_rule,c.fire_probability,c.rest_seconds];
+      const configKey = JSON.stringify([state.scene_id, ...values]);
+      if (p.round_id > 0 || displayedConfig !== configKey) {
+        configIds.forEach((id, i) => { byId(id).value = String(values[i]); });
+        displayedConfig = configKey;
+      }
+      const phase = p.phase === 'resting' ? `初始位置停靠 ${c.rest_seconds} 秒，本轮火情已准备` :
+        state.target_kind === 'home' ? '正在返回初始位置，本轮尚未结束' : p.phase === 'finished' ?
+          p.round_id < c.rounds ? '已返回初始位置，准备下一轮' : '全部设定轮次已返程结束' :
+            p.round_id ? '按 1→2→3→4 巡检，再返回初始位置' : '尚未开始';
+      byId('patrolStatus').textContent = `第 ${p.round_id} / ${c.rounds} 轮 · ${phase}。` +
+        (p.phase === 'resting' && !automatic ? '本页自动调度已停止，点击开始接续。' : '') +
+        (p.deferred_fire_ids.length ? ` ${p.deferred_fire_ids.join('、')} 是已过点的新火情，尚未观察；` +
+          (p.round_id < c.rounds ? '留待下一轮，本轮不折返。' : '已无下一轮，请人工处理；不能视为已拍照。') : '');
+      const cards = p.history.map(r => {
+        const card = doc.createElement('div'); card.className = 'round-result';
+        const title = doc.createElement('strong'); title.textContent = `第 ${r.round_id} 轮 · 已返回初始位置`;
+        const detail = doc.createElement('p');
+        detail.textContent = `${r.steps} 步 · ${r.devices.filter(d => d.checked).length}/${r.devices.length} 检查点 · ` +
+          `${state.events.filter(e => e.category === 'fire' && r.event_ids.includes(e.id)).length} 处火情已观察 · ${r.event_ids.length} 个拍照事件`;
+        const photos = doc.createElement('p'); photos.className = 'hint';
+        photos.textContent = r.event_ids.length ? `照片事件：${r.event_ids.join('、')}，生成情况见照片区。归档不代表人工确认或灭火。` : '本轮无异常拍照事件。';
+        card.append(title, detail, photos); return card;
+      });
+      if (!cards.length) { const empty = doc.createElement('p'); empty.textContent = '完成巡检并返回初始位置后，显示本轮独立结果。'; cards.push(empty); }
+      byId('roundHistory').replaceChildren(...cards);
+    }
     function renderCases() {
       const cards = (state?.incidents || []).map(item => {
         const card = doc.createElement('div'); card.className = 'incident-state';
         const device = state.devices.find(d => d.x === item.x && d.y === item.y);
         const title = doc.createElement('strong'); title.textContent = `${device ? '检查点 ' + device.id + ' · ' : ''}${item.id} · (${item.x}, ${item.y}) · ${CASE_STATUS[item.status]}`;
         const info = doc.createElement('p'); info.className = 'hint';
+        const archived = state.patrol.history.find(r => r.event_ids.includes(item.photo_event_id)) ||
+          (item.photo_event_id === null && state.patrol.history.find(r => r.fires.some(f => f.id === item.fire_id)));
+        if (archived) title.textContent += ` · 第 ${archived.round_id} 轮归档`;
         const record = gallery.get(item.photo_event_id);
         info.textContent = item.status === 'cleared' ? '火点已主动清除，案件结束；本页已有照片仍可下载。' :
-          item.status === 'acknowledged' ? '已确认查看照片；火点仍在，该格仍禁止通行。' :
+          item.status === 'acknowledged' ? (archived ? '已确认查看该轮照片。' : '已确认查看照片；火点仍在，该格仍禁止通行。') :
           item.status === 'alerted' ? '等待机器人到达安全四邻格观察。' :
           item.status === 'photographed' ? (record?.png ? '请查看上方照片后确认；巡检无需等待确认。确认不会清除火点。' :
             '本页未保留原照片。请先查看此前下载的原图，再确认；刷新不会自动补拍。') :
           record?.png ? (record.reportError || 'PNG 已显示，等待上报拍照完成。') :
           record ? 'PNG 尚未生成成功，可使用保留的同一快照重试。' :
           '这是历史待拍事件；可主动使用当前真实场景补拍，不代表原始事件画面。';
+        if (archived) info.textContent += ' 本案属于归档轮次；当前地图是否有火以地图标记为准，归档不代表人工确认或灭火。';
         card.append(title, info);
         if (['photo_pending', 'photographed'].includes(item.status)) {
           const button = doc.createElement('button'); button.type = 'button';
@@ -484,10 +545,10 @@
       const labels = n.blocked.map(t => {
         const fire = t.kind === 'fire' && state.fires.find(f => f.id === t.id);
         const device = fire && state.devices.find(d => d.x === fire.x && d.y === fire.y);
-        return t.kind === 'fire' ? `${device ? device.id + ' ' : ''}火情 ${t.id}` : t.id;
+        return t.kind === 'home' ? '返回初始位置' : t.kind === 'fire' ? `${device ? device.id + ' ' : ''}火情 ${t.id}` : t.id;
       }).join('、');
       const warning = labels ? `${labels} 受阻，尚未完成。` : '';
-      if (n.waiting) return (message ? message + ' ' : '') + (n.trapped ? '机器人无可用出口。' : '剩余任务均不可达。') + warning +
+      if (n.waiting) return (message ? message + ' ' : '') + (n.trapped ? '机器人无可用出口。' : '当前顺序目标不可达，不跳过该点。') + warning +
         (automatic ? '受阻等待中，打通道路后自动继续；点击暂停可取消自动恢复。' : '本页自动调度已停止；点击开始接续受阻等待。');
       return (message || '') + (warning ? ' ' + warning : '');
     }
@@ -498,10 +559,11 @@
       state = value; ready = true;
       if (replay) viewer.replayOverlay(value, replay.trail[replay.index]);
       toolHint();
+      renderPatrol();
       if (value.navigation.waiting) byId('mode').textContent = '受阻等待';
       byId('fireAlert').textContent = value.fires.length
-        ? `火情报警：当前 ${value.fires.length} 处火点，${value.fires.filter(fire => fire.observed).length} 处已观察。` +
-          '观察事件不代表照片已生成；请在照片区域查看 PNG 结果。所有火格仍禁止进入。' : '';
+        ? `火情提示：当前 ${value.fires.length} 处火点，${value.fires.filter(fire => fire.observed).length} 处已观察。` +
+          '保持 1→2→3→4 顺序，到点后在安全邻格拍照；所有火格仍禁止进入。' : '';
       byId('previewNotice').textContent = '已连接 Python 实时状态；自动巡检按所选倍速，在每步响应与绘图完成后安排下一次等待。';
       byId('notice').textContent = message || (value.mode === 'running'
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
@@ -553,6 +615,11 @@
           stop();
           apply(value, '场景已变化，已刷新实际状态；自动循环保持停止。');
           return false;
+        }
+        if (state && path !== '/api/reset' && value.patrol.round_id !== state.patrol.round_id &&
+            !(path === '/api/start' && state.patrol.round_id === 0 && value.patrol.round_id === 1) &&
+            !(path === '/api/patrol/next' && value.patrol.round_id === state.patrol.round_id + 1)) {
+          stop(); apply(value, '轮次已在其他页面变化，已停止本页调度；点击开始接续。'); return false;
         }
         const applied = apply(value);
         if (!applied || !report || replay) return applied;
@@ -614,32 +681,46 @@
         return reportPhoto(gallery.get(item.photo_event_id), token);
       });
     }
+    function hasNextRound() {
+      const p = state?.patrol;
+      return state?.mode === 'complete' && p.phase === 'finished' && p.config.mode === 'cycle' && p.round_id < p.config.rounds;
+    }
     function schedule(token) {
       const version = ++scheduleVersion;
       clearTimer(timer); timer = null;
-      if (token !== epoch || !automatic || !(state?.mode === 'running' || state?.navigation.waiting)) {
+      const rest = state?.patrol.phase === 'resting';
+      if (token !== epoch || !automatic || !(state?.mode === 'running' || state?.navigation.waiting || rest || hasNextRound())) {
         if (token === epoch) { automatic = false; controls(); }
         return;
       }
+      const delay = rest ? Math.max(0, state.patrol.depart_at - Date.now()) : hasNextRound() ? 0 : state.navigation.waiting ? 1000 : delayMs;
       const scheduled = setTimer(() => {
         if (timer !== scheduled || version !== scheduleVersion) return;
         timer = null;
         enqueue(async () => {
           if (token !== epoch || version !== scheduleVersion || !automatic) return false;
-          const waiting = state.navigation.waiting;
-          if (!waiting && state.mode !== 'running') return false;
-          const ok = await perform(waiting ? '/api/state' : '/api/step', waiting ? undefined : {}, token);
+          let path, body;
+          if (state.patrol.phase === 'resting') { path = '/api/patrol/depart'; body = {scene_id:state.scene_id, round_id:state.patrol.round_id}; }
+          else if (hasNextRound()) { path = '/api/patrol/next'; body = {scene_id:state.scene_id, round_id:state.patrol.round_id}; }
+          else if (state.navigation.waiting) { path = '/api/state'; body = undefined; }
+          else if (state.mode === 'running') { path = '/api/step'; body = {}; }
+          else return false;
+          const ok = await perform(path, body, token);
           if (ok) schedule(token);
           return ok;
         });
-      }, state.navigation.waiting ? 1000 : delayMs);
+      }, delay);
       timer = scheduled;
     }
     function start() {
       if (starting) return starting;
       if (replay || !ready || pending || automatic) return Promise.resolve(false);
+      const config = state.patrol.round_id === 0 ? readPatrolConfig() : null;
+      if (state.patrol.round_id === 0 && !config) return Promise.resolve(false);
       const token = stop(); automatic = true;
       starting = enqueue(async () => {
+        if (config && JSON.stringify(config) !== JSON.stringify(state.patrol.config) &&
+            !await perform('/api/patrol/config', config, token)) return false;
         const ok = await perform('/api/start', {}, token);
         if (ok) schedule(token);
         return ok;
@@ -703,6 +784,11 @@
     byId('pause').addEventListener('click', () => interrupt('/api/pause'));
     byId('reset').addEventListener('click', () => interrupt('/api/reset'));
     byId('refreshState').addEventListener('click', refresh);
+    byId('patrolMode').addEventListener('change', () => {
+      const cycle = byId('patrolMode').value === 'cycle';
+      byId('patrolRounds').value = cycle ? '3' : '1';
+      byId('fireRule').value = cycle ? 'per_round' : 'first_start';
+    });
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
     byId('toolFire').addEventListener('click', () => {
       if (replay || !ready || pending) return;

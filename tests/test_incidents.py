@@ -209,6 +209,7 @@ class IncidentStateMachineTests(unittest.TestCase):
                 self.assertEqual(len(world.snapshot()["events"]), event_count)
 
     def test_same_cell_readd_is_new_case_and_old_event_rejected(self):
+        self.world.configure_patrol("cycle", 2, "off", 0, 0)
         state = self.observed()
         old_event = state["events"][0]["id"]
         self.assertEqual(self.world.fire(3, 2)[2]["fires"], [])
@@ -226,9 +227,13 @@ class IncidentStateMachineTests(unittest.TestCase):
         self.assertFalse(self.world.fire_ack(1, "F2")[0])
         self.assertEqual(self.world.snapshot(), before)
 
-        self.world.robot = [3, 1]
         self.assertTrue(self.world.start()[0])
-        state = self.world.step()[2]
+        while self.world.mode == "running":
+            self.world.step()
+        self.assertTrue(self.world.next_round(1, 1)[0])
+        self.world.start()
+        while not self.world.fires[0]["observed"]:
+            state = self.world.step()[2]
         new_event = state["events"][-1]["id"]
         self.assertEqual(new_event, old_event + 1)
         self.assertEqual(incident_of(state, "F2")["photo_event_id"], new_event)
@@ -626,8 +631,8 @@ class FullPatrolRegressionTests(unittest.TestCase):
             guard += 1
         state = world.snapshot()
         self.assertEqual(state["mode"], "complete")
-        self.assertEqual(state["steps"], 32)
-        self.assertEqual(len(state["trail"]), 33)
+        self.assertEqual(state["steps"], 72)
+        self.assertEqual(len(state["trail"]), 73)
         self.assertEqual(sum(1 for device in state["devices"] if device["checked"]), 4)
         self.assertEqual(state["incidents"], [])
 
