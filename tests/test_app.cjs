@@ -66,7 +66,7 @@ test('reads only GET state and renders safe text, real counts and fire visibilit
   assert.equal(requests[0][1].method, undefined); assert.equal(requests[0][1].cache, 'no-store');
   assert.equal(doc.getElementById('steps').textContent, '7');
   assert.equal(doc.getElementById('checked').textContent, '1 / 1');
-  assert.equal(doc.getElementById('fireAlert').hidden, false);
+  assert.equal(doc.getElementById('fireCount').textContent, '1');
   const title = doc.getElementById('devices').children[0].children[0];
   assert.match(title.textContent, /<img/); assert.equal(title.innerHTML, undefined);
 });

@@ -198,8 +198,7 @@
       byId('metricReplans').textContent = String(m.replans);
       byId('metricsStatus').textContent = `场景 ${state.scene_id} · 后端当前快照。回放只展示历史位置，指标保持真实状态。`;
       byId('target').textContent = state.target === null ? '无' : state.target_kind === 'home' ? '返回初始位置' : `${state.target_kind === 'fire' ? '火点' : '设备'} ${state.target}`;
-      byId('fireAlert').hidden = state.fires.length === 0;
-      byId('mapDescription').textContent = `机器人坐标 (${state.robot.join(', ')})；固定墙 ${state.walls.length} 格、障碍 ${state.obstacles.length} 格、火点 ${state.fires.length} 个。坐标从左上角 (0, 0) 起。火点始终禁行；已发观察事件不代表拍照成功或人工确认。`;
+      byId('mapDescription').textContent = `机器人坐标 (${state.robot.join(', ')})；固定墙 ${state.walls.length} 格、障碍 ${state.obstacles.length} 格、火点 ${state.fires.length} 个。坐标从左上角 (0, 0) 起。火点始终禁行。`;
       byId('mapHint').textContent = `18 列 × 12 行 · 场景 ${state.scene_id} · 已读取后端快照`;
       byId('previewNotice').textContent = '地图已接入 Python 真实状态；按“刷新状态”读取最新快照。巡检控制等后续功能尚未接入。';
       byId('notice').textContent = '状态读取成功。当前仅展示快照，控制按钮尚未接入。';
@@ -561,9 +560,6 @@
       toolHint();
       renderPatrol();
       if (value.navigation.waiting) byId('mode').textContent = '受阻等待';
-      byId('fireAlert').textContent = value.fires.length
-        ? `火情提示：当前 ${value.fires.length} 处火点，${value.fires.filter(fire => fire.observed).length} 处已观察。` +
-          '保持 1→2→3→4 顺序，到点后在安全邻格拍照；所有火格仍禁止进入。' : '';
       byId('previewNotice').textContent = '已连接 Python 实时状态；自动巡检按所选倍速，在每步响应与绘图完成后安排下一次等待。';
       byId('notice').textContent = message || (value.mode === 'running'
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'

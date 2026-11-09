@@ -41,9 +41,9 @@ EXPECTED_STATE = {
     "steps": 0,
     "devices": [
         {"id": "D1", "name": "设备1", "x": 3, "y": 2, "fault": False, "checked": False},
-        {"id": "D2", "name": "设备2", "x": 14, "y": 2, "fault": False, "checked": False},
-        {"id": "D3", "name": "设备3", "x": 3, "y": 9, "fault": False, "checked": False},
-        {"id": "D4", "name": "设备4", "x": 14, "y": 9, "fault": False, "checked": False},
+        {"id": "D2", "name": "设备2", "x": 3, "y": 9, "fault": False, "checked": False},
+        {"id": "D3", "name": "设备3", "x": 14, "y": 9, "fault": False, "checked": False},
+        {"id": "D4", "name": "设备4", "x": 14, "y": 2, "fault": False, "checked": False},
     ],
     "target": None,
     "target_kind": None,

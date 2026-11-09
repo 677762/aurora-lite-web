@@ -631,8 +631,8 @@ class FullPatrolRegressionTests(unittest.TestCase):
             guard += 1
         state = world.snapshot()
         self.assertEqual(state["mode"], "complete")
-        self.assertEqual(state["steps"], 72)
-        self.assertEqual(len(state["trail"]), 73)
+        self.assertEqual(state["steps"], 48)
+        self.assertEqual(len(state["trail"]), 49)
         self.assertEqual(sum(1 for device in state["devices"] if device["checked"]), 4)
         self.assertEqual(state["incidents"], [])
 

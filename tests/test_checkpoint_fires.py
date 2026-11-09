@@ -164,13 +164,13 @@ class CheckpointFireTests(unittest.TestCase):
         self.assertEqual(state['events'], [])
         self.assertEqual([d['checked'] for d in state['devices']], [False, False, False, False])
 
-    def test_zero_fire_roll_preserves_ordered_72_step_round_trip(self):
+    def test_zero_fire_roll_preserves_ordered_48_step_round_trip(self):
         self.world.start()
         for _ in range(100):
             state = self.world.snapshot()
             if state['mode'] != 'running': break
             self.world.step()
-        self.assertEqual((state['mode'], state['steps']), ('complete', 72))
+        self.assertEqual((state['mode'], state['steps']), ('complete', 48))
         self.assertEqual(state['fires'], [])
-        self.assertEqual(len(state['trail']), 73)
+        self.assertEqual(len(state['trail']), 49)
         self.assertEqual(state['metrics']['completion_pct'], 100)

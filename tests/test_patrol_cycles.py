@@ -14,6 +14,10 @@ CONFIG = dict(mode="cycle", rounds=3, fire_rule="per_round",
 
 
 class PatrolCycles(unittest.TestCase):
+    def test_checkpoint_numbers_follow_the_perimeter_loop(self):
+        self.assertEqual([(d['id'], d['x'], d['y']) for d in World().devices],
+                         [('D1', 3, 2), ('D2', 3, 9), ('D3', 14, 9), ('D4', 14, 2)])
+
     def setUp(self):
         self.random = patch("server.random.random", return_value=1.0).start()
         self.addCleanup(patch.stopall)
@@ -48,8 +52,8 @@ class PatrolCycles(unittest.TestCase):
         order, state = self.finish()
         self.assertEqual(order, ["D1", "D2", "D3", "D4"])
         self.assertEqual(state["robot"], list(START))
-        self.assertEqual(state["steps"], 72)
-        self.assertEqual(len(state["trail"]), 73)
+        self.assertEqual(state["steps"], 48)
+        self.assertEqual(len(state["trail"]), 49)
 
     def test_fire_at_d4_does_not_preempt_d1(self):
         self.w.fire(14, 9)
@@ -167,7 +171,7 @@ class PatrolCycles(unittest.TestCase):
                 results = list(pool.map(lambda _: self.w.depart(1, 2), range(4)))
         self.assertEqual(sum(r[0] for r in results), 1)
         self.assertEqual(self.w.mode, 'running')
-        self.assertEqual(self.w.steps, 72)
+        self.assertEqual(self.w.steps, 48)
         self.assertEqual(self.random.call_count, 8)
 
     def test_next_rejects_pending_photos_and_explicit_pause(self):

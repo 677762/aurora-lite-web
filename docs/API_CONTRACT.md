@@ -18,7 +18,7 @@ Python `server.py` 中的 `World` 保存唯一权威状态；HTTP 层校验请�
 | Canvas | 内部分辨率 720×480，每格 40×40；CSS 缩放不改变坐标 |
 | START | `[1,1]` |
 | 固定墙 | `[6,2] [6,3] [6,4] [6,5] [11,1] [11,2] [11,3] [8,7] [9,7] [10,7] [11,7] [4,8] [4,9] [4,10] [15,5] [15,6] [15,7] [15,8]`（18 格，五段错位短墙），其余格初始无墙 |
-| 设备 | D1/设备1 `[3,2]`；D2/设备2 `[14,2]`；D3/设备3 `[3,9]`；D4/设备4 `[14,9]` |
+| 设备 | D1/设备1 `[3,2]`；D2/设备2 `[3,9]`；D3/设备3 `[14,9]`；D4/设备4 `[14,2]` |
 | 初始状态 | 无动态障碍、无火点；全部设备 fault=false、checked=false；mode=idle、steps=0、target=null、target_kind=null、path=[]、logs=[]、events=[] |
 
 无火的设备格可通行；设备格不能放障碍，火情仅允许发生在设备检查点。固定墙、设备和 START 不重叠。reset 恢复上述场景。状态仅保存在当前服务进程内，不要求数据库；服务重启创建新 World，浏览器应重新初始化，不沿用旧页面的待发动作。
@@ -90,9 +90,9 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
   "obstacles":[],"fires":[],"robot":[1,1],"mode":"idle","steps":0,
   "devices":[
     {"id":"D1","name":"设备1","x":3,"y":2,"fault":false,"checked":false},
-    {"id":"D2","name":"设备2","x":14,"y":2,"fault":false,"checked":false},
-    {"id":"D3","name":"设备3","x":3,"y":9,"fault":false,"checked":false},
-    {"id":"D4","name":"设备4","x":14,"y":9,"fault":false,"checked":false}
+    {"id":"D2","name":"设备2","x":3,"y":9,"fault":false,"checked":false},
+    {"id":"D3","name":"设备3","x":14,"y":9,"fault":false,"checked":false},
+    {"id":"D4","name":"设备4","x":14,"y":2,"fault":false,"checked":false}
   ],
   "target":null,"target_kind":null,"path":[],"logs":[],"events":[]
 }

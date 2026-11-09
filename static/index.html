@@ -33,8 +33,6 @@
         <button type="button" id="toolWall" aria-pressed="false" disabled>添加或移除障碍</button>
         <button type="button" id="randomFire" class="danger">随机检查点起火</button>
       </fieldset>
-      <p class="hint">火情仅发生在 D1–D4 检查点。“随机检查点起火”每次随机新增一处；已起火或机器人占用的检查点不参与。</p>
-      <p id="fireAlert" class="fire-alert" role="status" hidden>火情提示：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
       <canvas id="map" width="720" height="480" aria-label="18 列 12 行二维巡检地图" aria-describedby="mapHint mapDescription">
         巡检地图使用 Canvas 显示。机器人坐标及设备状态也会以文字展示。
       </canvas>
@@ -53,7 +51,6 @@
           <p>运行状态：<strong id="mode">未接入</strong></p>
         </div>
         <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
-        <p class="hint">固定路线：初始位置 → 1 → 2 → 3 → 4 → 初始位置。火情不插队，到点安全拍照后继续；当前点受阻就等待，不跳号。开始时应用下方配置。</p>
         <fieldset id="patrolConfig" disabled>
           <legend>巡检与事件规则</legend>
           <label for="patrolMode">巡检模式</label>
@@ -107,7 +104,6 @@
 
       <section class="card" aria-labelledby="photosTitle">
         <h2 id="photosTitle">现场取证照片</h2>
-        <p class="hint">根据本页新收到的观察事件生成二维仿真 PNG，保存在当前页面，可下载。页面重载或场景重置会清空照片；历史事件不自动补拍。观察、生成 PNG 与人工确认是不同步骤。</p>
         <div id="photos" class="photos">
           <p class="empty">读取状态后等待新的观察事件。</p>
         </div>
@@ -164,8 +160,5 @@
     </aside>
   </main>
 
-  <footer>
-    <p>课程教学仿真：机器人、火情与取证照片均为软件模拟，不连接真实机器人、摄像头或消防设备。</p>
-  </footer>
 </body>
 </html>

@@ -76,7 +76,7 @@ test('configuration is saved before first start and fire information is not an a
   await h.app.start(); await flush();
   assert.deepEqual(h.calls.map(([p]) => p), ['/api/state','/api/patrol/config','/api/start']);
   assert.equal(config.rest_seconds, 10);
-  assert.doesNotMatch(h.doc.getElementById('fireAlert').textContent, /报警/);
+  assert.doesNotMatch(h.doc.getElementById('mapDescription').textContent, /已发观察事件/);
   assert.equal(h.doc.getElementById('patrolConfig').disabled, true);
   await h.app.pause();
 });
@@ -551,14 +551,13 @@ test('a detached retry control cannot photograph an old scene after reset', asyn
   assert.equal(captures, 1); assert.equal(photos(h).length, 0);
 });
 
-test('new fire and device events are processed in ID order, and observed wording never claims PNG completion', async () => {
+test('new fire and device events are processed in ID order without a fire banner', async () => {
   let value = snapshot(); const h = setup(async () => reply(value, false));
   await h.app.refresh(); await flush();
   value = fireState({ events: [fireEvent(), fireEvent(2, { category: 'device', fire_id: null, device_id: 'D1', name: '故障设备' })] });
   await h.app.refresh(); await flush();
   assert.deepEqual(photos(h).map(p => p.dataset.eventId), ['2', '1']);
-  assert.match(h.doc.getElementById('fireAlert').textContent, /已观察/);
-  assert.doesNotMatch(h.doc.getElementById('fireAlert').textContent, /已拍照/);
+  assert.equal(h.doc.getElementById('fireCount').textContent, '1');
 });
 
 test('malformed event IDs/categories/coordinates cannot generate evidence or replace valid state', async () => {
