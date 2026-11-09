@@ -54,13 +54,13 @@
         <fieldset id="patrolConfig" disabled>
           <legend>巡检与事件规则</legend>
           <label for="patrolMode">巡检模式</label>
-          <select id="patrolMode"><option value="single">单轮巡检</option><option value="cycle">周期巡检</option></select>
-          <label for="patrolRounds">总轮数（1–20）</label><input id="patrolRounds" type="number" min="1" max="20" step="1" value="1">
+          <select id="patrolMode"><option value="single">单轮巡检</option><option value="cycle" selected>周期巡检</option></select>
+          <label for="patrolRounds">总轮数（1–20）</label><input id="patrolRounds" type="number" min="1" max="20" step="1" value="5">
           <label for="fireRule">自动火情规则</label>
-          <select id="fireRule"><option value="first_start">仅首次启动抽取</option><option value="per_round">每轮独立抽取</option><option value="off">关闭自动火情</option></select>
+          <select id="fireRule"><option value="first_start">仅首次启动抽取</option><option value="per_round" selected>每轮独立抽取</option><option value="off">关闭自动火情</option></select>
           <label for="fireProbability">每个可用检查点起火概率（%）</label><input id="fireProbability" type="number" min="0" max="100" step="1" value="25">
-          <label for="restSeconds">轮间停靠（秒）</label><input id="restSeconds" type="number" min="0" max="60" step="1" value="10">
-          <p class="hint">周期模式默认 3 轮、每点 25%、停靠 10 秒。回到起点后准备下一轮火情，停靠结束再出发；暂停继续不重抽。启动后配置锁定，重置后可修改。</p>
+          <label for="restSeconds">轮间停靠（秒）</label><input id="restSeconds" type="number" min="0" max="60" step="1" value="6">
+          <p class="hint">周期模式默认 5 轮、每点 25%、停靠 6 秒。回到起点后准备下一轮火情，停靠结束再出发；暂停继续不重抽。启动后配置锁定，重置后可修改。</p>
         </fieldset>
         <p id="patrolStatus" role="status">正在读取轮次…</p>
         <fieldset id="autoControls" disabled aria-describedby="notice">

@@ -47,6 +47,34 @@ class PatrolCycles(unittest.TestCase):
             self.fail("patrol did not terminate")
         return order, self.w.snapshot()
 
+    def test_default_five_rounds_reroll_rest_and_stop_then_reset(self):
+        expected = dict(mode="cycle", rounds=5, fire_rule="per_round",
+                        fire_probability=25, rest_seconds=6)
+        self.assertEqual(self.w.snapshot()["patrol"]["config"], expected)
+        self.random.return_value = 0.0
+        with patch("server.time.time", return_value=1000.0) as clock:
+            self.w.start()
+            for round_id in range(1, 6):
+                order, state = self.finish()
+                self.assertEqual(order, ["D1", "D2", "D3", "D4"])
+                self.assertEqual(state["robot"], list(START))
+                self.assertEqual(len(state["events"]), round_id * 4)
+                self.assertEqual(len(state["patrol"]["history"]), round_id)
+                self.assertEqual(self.random.call_count, round_id * 4)
+                if round_id < 5:
+                    self.assertTrue(self.w.next_round(state["scene_id"], round_id)[0])
+                    resting = self.w.depart(state["scene_id"], round_id + 1)[2]
+                    self.assertEqual(resting["mode"], "paused")
+                    self.assertEqual(resting["steps"], state["steps"])
+                    clock.return_value += 6
+                    self.assertEqual(self.w.depart(state["scene_id"], round_id + 1)[2]["mode"], "running")
+            self.assertFalse(state["patrol"]["auto_requested"])
+            self.assertFalse(self.w.next_round(state["scene_id"], 5)[0])
+        reset = self.w.reset()[2]
+        self.assertEqual(reset["patrol"]["config"], expected)
+        self.assertEqual(reset["steps"], 0)
+        self.assertEqual(reset["events"], [])
+
     def test_fixed_order_and_return_are_real_moves(self):
         self.w.start()
         order, state = self.finish()
@@ -235,7 +263,7 @@ class PatrolCycles(unittest.TestCase):
         self.assertEqual(self.w.scene_id, 2)
         self.assertEqual(self.w.snapshot()["patrol"]["history"], [])
         self.assertEqual(self.w.snapshot()["patrol"]["round_id"], 0)
-        self.assertEqual(self.w.snapshot()["patrol"]["config"]["rest_seconds"], 10)
+        self.assertEqual(self.w.snapshot()["patrol"]["config"]["rest_seconds"], 6)
 
 
 class PatrolHTTP(unittest.TestCase):

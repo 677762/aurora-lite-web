@@ -131,7 +131,7 @@ complete 表示本轮全部检查点已按顺序巡检且实际回到 START；�
 
 新增必填 `patrol`，包含 config、round_id、phase、depart_at、auto_requested、history、deferred_fire_ids。初始 round_id=0、phase=ready、depart_at=null、auto_requested=false、两个列表为空。
 
-- config：mode=single/cycle；rounds 为 1–20 整数（single 必须 1）；fire_rule=off/first_start/per_round；fire_probability 为 0–100 整数；rest_seconds 为 0–60 整数。默认 single、1、first_start、25、10；前端切换周期时预设 3 轮、每轮独立抽取、25%、停靠 10 秒。
+- config：mode=single/cycle；rounds 为 1–20 整数（single 必须 1）；fire_rule=off/first_start/per_round；fire_probability 为 0–100 整数；rest_seconds 为 0–60 整数。默认 cycle、5、per_round、25、6；前端切换周期时预设 5 轮、每轮独立抽取、25%、停靠 6 秒。
 - POST `/api/patrol/config` 必须提交完整五字段，只允许首次 start 前配置。类型/范围/多余字段错误均 400，状态不变。
 - phase=ready/active/resting/finished。首次 start 建立第 1 轮；first_start 只首轮抽取，per_round 每轮抽取，off 不自动抽取。手动随机火情按钮仍仅新增一个可用检查点火情。
 - 每轮实际返程结束时保存独立 history：round_id、该轮 steps 增量、end_robot、devices、fires、event_ids 深复制。后续移动/编辑不回写历史。已观察火情数按该轮 event_ids 对应的火情事件统计，不因返程前手动清火而漏计；有拍照事件的案件按该事件所属的已归档轮次标注，尚未返程不提前标为归档。归档不等于人工确认或灭火。

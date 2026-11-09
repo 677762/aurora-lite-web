@@ -1081,3 +1081,20 @@ test('waiting poll failure retains its error and stops; reset cannot revive a st
   await h.app.reset(); await flush(); stale.fn(); await flush();
   assert.equal(h.timers.size,0); assert.equal(h.calls.at(-1)[0],'/api/reset');
 });
+
+
+test('five-round defaults load and reset; single mode remains selectable', async () => {
+  const config = {mode:'cycle', rounds:5, fire_rule:'per_round', fire_probability:25, rest_seconds:6};
+  const h = setup(async path => reply(snapshot({scene_id:path === '/api/reset' ? 2:1,
+    patrol:patrol({config, round_id:0, phase:'ready', auto_requested:false})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  const value = id => String(h.doc.getElementById(id).value);
+  assert.equal(value('patrolMode'), 'cycle'); assert.equal(value('patrolRounds'), '5');
+  assert.equal(value('fireRule'), 'per_round'); assert.equal(value('restSeconds'), '6');
+  h.doc.getElementById('patrolMode').value = 'single'; h.doc.getElementById('patrolMode').change();
+  assert.equal(value('patrolRounds'), '1'); assert.equal(value('fireRule'), 'first_start');
+  h.doc.getElementById('patrolMode').value = 'cycle'; h.doc.getElementById('patrolMode').change();
+  assert.equal(value('patrolRounds'), '5'); assert.equal(value('fireRule'), 'per_round');
+  await h.app.reset(); await flush();
+  assert.equal(value('patrolRounds'), '5'); assert.equal(value('restSeconds'), '6');
+});

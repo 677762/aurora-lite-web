@@ -159,8 +159,8 @@ class World:
         self._reset_patrol_unlocked()
 
     def _reset_patrol_unlocked(self) -> None:
-        self.patrol_config = dict(mode="single", rounds=1, fire_rule="first_start",
-                                  fire_probability=25, rest_seconds=10)
+        self.patrol_config = dict(mode="cycle", rounds=5, fire_rule="per_round",
+                                  fire_probability=25, rest_seconds=6)
         self.round_id = 0
         self._patrol_phase = "ready"
         self._depart_at = None

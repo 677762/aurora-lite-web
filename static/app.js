@@ -782,7 +782,7 @@
     byId('refreshState').addEventListener('click', refresh);
     byId('patrolMode').addEventListener('change', () => {
       const cycle = byId('patrolMode').value === 'cycle';
-      byId('patrolRounds').value = cycle ? '3' : '1';
+      byId('patrolRounds').value = cycle ? '5' : '1';
       byId('fireRule').value = cycle ? 'per_round' : 'first_start';
     });
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));

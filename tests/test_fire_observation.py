@@ -396,6 +396,8 @@ class WorldFireEditTransitionTests(unittest.TestCase):
         self.assertFalse(any(d["checked"] for d in state["devices"]))
 
     def test_complete_plus_new_fire_requires_start(self):
+        # This scenario means final completion, not a cycle awaiting another round.
+        self.world.configure_patrol("single", 1, "first_start", 25, 6)
         for device in self.world.devices:
             device["checked"] = True
         self.world.start()
