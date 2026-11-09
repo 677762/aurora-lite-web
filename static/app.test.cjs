@@ -4,8 +4,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => {
-  const value = ({ scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
-  walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], trail: [[1,1]], trail_truncated: false, ...patch });
+  const value = ({ patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+  walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false, ...patch });
   // Simulated server fixtures; production renders the supplied metrics verbatim.
   if (!Object.hasOwn(patch, 'metrics')) value.metrics = {
     steps: value.steps, devices_checked: value.devices.filter(d => d.checked).length,
@@ -18,6 +18,8 @@ const snapshot = (patch = {}) => {
 const reply = (state, post = true) => ({ ok: true, json: async () => post ? { ok: true, state } : state });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
+const patrol = (patch = {}) => ({config: {mode:'cycle', rounds:3, fire_rule:'per_round', fire_probability:25, rest_seconds:10},
+  round_id:1, phase:'active', depart_at:null, auto_requested:true, history:[], deferred_fire_ids:[], ...patch});
 function setup(fetchApi) {
   const ids = new Map(), keys = {}, timers = new Map(); let seq = 0;
   const ctxCalls = [];
@@ -42,6 +44,144 @@ function setup(fetchApi) {
   };
   return { app, doc, dirs, keys, calls, timers, tick, ctxCalls };
 }
+
+test('cycle returns home, prepares next round then waits ten seconds before departure', async () => {
+  const h = setup(async path => reply(snapshot({mode: path === '/api/state' ? 'idle' : path === '/api/start' ? 'running' :
+    path === '/api/patrol/next' ? 'paused' : 'complete', patrol: patrol(path === '/api/patrol/next'
+      ? {round_id:2, phase:'resting', depart_at:Date.now()+10000}
+      : path === '/api/step' ? {phase:'finished'} : {})}), path !== '/api/state'));
+  await h.app.refresh(); await h.app.start(); await flush(); await h.tick();
+  await h.tick(0);
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {scene_id:1, round_id:1});
+  assert.equal(h.calls.at(-1)[0], '/api/patrol/next');
+  const rest = [...h.timers.values()].find(t => t.ms > 9900 && t.ms <= 10000);
+  assert.ok(rest, 'a ten second rest is scheduled');
+  assert.match(h.doc.getElementById('patrolStatus').textContent, /停靠/);
+  const count = h.calls.length;
+  await h.app.pause(); await flush(); rest.fn(); await flush();
+  assert.equal(h.calls.length, count+1, 'stale rest callback cannot depart after pause');
+});
+
+test('configuration is saved before first start and fire information is not an alarm', async () => {
+  let config = {mode:'single', rounds:1, fire_rule:'first_start', fire_probability:25, rest_seconds:10};
+  const h = setup(async (path, options) => {
+    if (path === '/api/patrol/config') config = JSON.parse(options.body);
+    return reply(snapshot({mode:path === '/api/start' ? 'running':'idle',
+      patrol:patrol({config, round_id:path === '/api/start' ? 1:0, phase:path === '/api/start' ? 'active':'ready'})}), path !== '/api/state');
+  });
+  await h.app.refresh(); await flush();
+  h.doc.getElementById('patrolMode').value = 'cycle';
+  h.doc.getElementById('patrolRounds').value = '3';
+  h.doc.getElementById('fireRule').value = 'per_round';
+  await h.app.start(); await flush();
+  assert.deepEqual(h.calls.map(([p]) => p), ['/api/state','/api/patrol/config','/api/start']);
+  assert.equal(config.rest_seconds, 10);
+  assert.doesNotMatch(h.doc.getElementById('mapDescription').textContent, /已发观察事件/);
+  assert.equal(h.doc.getElementById('patrolConfig').disabled, true);
+  await h.app.pause();
+});
+
+test('rest expires into one start, then resumes the ordinary serial step loop', async () => {
+  let departed = false;
+  const h = setup(async path => {
+    if (path === '/api/patrol/depart') departed = true;
+    return reply(snapshot({mode:departed ? 'running':'paused', patrol:patrol({round_id:2,
+      phase:departed ? 'active':'resting', depart_at:departed ? null:Date.now()+10000})}), path !== '/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  const rest = [...h.timers].find(([, t]) => t.ms > 9900);
+  assert.ok(rest); h.timers.delete(rest[0]); rest[1].fn(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/patrol/depart').length, 1);
+  assert.deepEqual(JSON.parse(h.calls.at(-1)[1].body), {scene_id:1,round_id:2});
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), [400]);
+  rest[1].fn(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/patrol/depart').length, 1);
+  await h.app.pause();
+});
+
+test('cycle waits for photo completion before next round and preserves the round-labelled PNG', async () => {
+  const reported = deferred(); let after = false;
+  const event = {id:1,type:'photo_required',round_id:1,category:'fire',fire_id:'F1',device_id:null,name:'火情 F1',x:3,y:2};
+  const h = setup(async path => {
+    if (path === '/api/photo/complete') return reported.promise;
+    if (path === '/api/step') after = true;
+    return reply(snapshot({mode:after ? 'complete':path === '/api/start' ? 'running':'idle',
+      events:after ? [event]:[], incidents:after ? [{id:'F1',fire_id:'F1',x:3,y:2,status:'photo_pending',photo_event_id:1}]:[],
+      patrol:patrol({phase:after ? 'finished':'active'})}), path !== '/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await h.tick();
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+  assert.equal(h.calls.some(([p]) => p === '/api/patrol/next'), false);
+  const done = snapshot({mode:'complete',events:[event],incidents:[{id:'F1',fire_id:'F1',x:3,y:2,status:'photographed',photo_event_id:1}],patrol:patrol({phase:'finished'})});
+  reported.resolve(reply(done)); await flush();
+  assert.ok([...h.timers.values()].some(t => t.ms === 0));
+  const figure = h.doc.getElementById('photos').children[0];
+  assert.match(figure.children.find(c => c.tag === 'figcaption').textContent, /第 1 轮/);
+  await h.app.pause();
+});
+
+test('external round changes stop the current page instead of stepping the next round', async () => {
+  const h = setup(async path => reply(snapshot({mode:'running',patrol:patrol({round_id:path === '/api/step' ? 2:1})}), path !== '/api/state'));
+  await h.app.refresh(); await h.app.start(); await h.tick();
+  assert.equal(h.timers.size, 0);
+  assert.match(h.doc.getElementById('notice').textContent, /轮次已在其他页面变化/);
+});
+
+test('editing the map preserves unsaved patrol settings until start saves them', async () => {
+  const h = setup(async path => reply(snapshot(), path !== '/api/state'));
+  await h.app.refresh();
+  const mode = h.doc.getElementById('patrolMode'); mode.value = 'cycle'; mode.change();
+  h.doc.getElementById('patrolRounds').value = '5';
+  h.doc.getElementById('fireProbability').value = '60';
+  await h.app.obstacle(2, 2); await flush();
+  assert.equal(mode.value, 'cycle');
+  assert.equal(h.doc.getElementById('patrolRounds').value, '5');
+  assert.equal(h.doc.getElementById('fireProbability').value, '60');
+});
+
+test('final round stops, shows independent summaries and labels the return destination', async () => {
+  const history = [{round_id:1, steps:72, end_robot:[1,1], devices:[], fires:[], event_ids:[]}];
+  const h = setup(async path => reply(snapshot({mode:path === '/api/step' ? 'complete':'running',
+    target:path === '/api/step' ? null:'START', target_kind:path === '/api/step' ? null:'home',
+    patrol:patrol({round_id:3, phase:path === '/api/step' ? 'finished':'active', history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.match(h.doc.getElementById('target').textContent, /初始位置/);
+  await h.app.start(); await h.tick();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.doc.getElementById('roundHistory').children.length, 1);
+});
+
+test('round history keeps observed fire counts and case attribution after manual clearing', async () => {
+  const events = [fireEvent(1, {round_id:1}), fireEvent(2, {round_id:1, category:'device', fire_id:null, device_id:'D1'}),
+    fireEvent(3, {round_id:2, fire_id:'F2'})];
+  const history = [{round_id:1, steps:72, end_robot:[1,1], devices:[], fires:[], event_ids:[1,2]}];
+  const h = setup(async path => reply(snapshot({events, incidents:[incident('cleared')],
+    patrol:patrol({round_id:2, history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.match(h.doc.getElementById('roundHistory').children[0].children[1].textContent, /1 处火情已观察 · 2 个拍照事件/);
+  assert.match(caseText(h), /第 1 轮归档/);
+});
+
+test('a deferred fire case belongs to the round that observed it, not its earlier unobserved archive', async () => {
+  const fire = {id:'F1',x:3,y:1,observed:false};
+  const history = [
+    {round_id:1,steps:72,end_robot:[1,1],devices:[],fires:[fire],event_ids:[]},
+    {round_id:2,steps:66,end_robot:[1,1],devices:[],fires:[],event_ids:[1]}
+  ];
+  const h = setup(async path => reply(snapshot({events:[fireEvent(1,{round_id:2})], incidents:[incident('cleared')],
+    patrol:patrol({round_id:2,phase:'finished',history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.match(caseText(h), /第 2 轮归档/);
+  assert.doesNotMatch(caseText(h), /第 1 轮归档/);
+});
+
+test('a newly observed deferred fire is not labelled archived before its observation round returns home', async () => {
+  const history = [{round_id:1,steps:72,end_robot:[1,1],devices:[],fires:[{id:'F1',x:3,y:1,observed:false}],event_ids:[]}];
+  const h = setup(async path => reply(caseState('photographed', {events:[fireEvent(1,{round_id:2})],
+    patrol:patrol({round_id:2,history})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.doesNotMatch(caseText(h), /第 1 轮归档|本案属于归档轮次/);
+});
 test('loads authoritative state; manual button posts exact direction and renders returned counts', async () => {
   const h = setup(async (path, options) => path === '/api/state' ? reply(snapshot(), false) :
     reply(snapshot({ robot: [2, 1], steps: 8 })));
@@ -271,7 +411,7 @@ test('scaled map coordinates exclude borders and outside points without clamping
 });
 
 test('fire tool is opt-in; pointer conversion and random fire send exact queued API bodies', async () => {
-  const h = setup(async path => reply(snapshot(), path !== '/api/state'));
+  const h = setup(async path => reply(snapshot({ devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, checked: false, fault: false }] }), path !== '/api/state'));
   await h.app.refresh(); await flush();
   const canvas = h.doc.getElementById('map');
   await canvas.click({ clientX: 171, clientY: 251 });
@@ -292,12 +432,12 @@ test('fire tool is opt-in; pointer conversion and random fire send exact queued 
 
 test('illegal fire edits reconcile the real state, show the backend reason and stop scheduling', async () => {
   const h = setup(async path => path === '/api/fire'
-    ? { ok: false, status: 400, json: async () => ({ ok: false, message: '不能占用设备格' }) }
+    ? { ok: false, status: 400, json: async () => ({ ok: false, message: '机器人占用该检查点' }) }
     : reply(snapshot({ mode: 'running' }), path !== '/api/state'));
   await h.app.refresh(); await flush(); await h.app.start(); await flush();
   assert.equal(await h.app.fire(3, 2), false); await flush();
   assert.equal(h.calls.at(-1)[0], '/api/state'); assert.equal(h.timers.size, 0);
-  assert.match(h.doc.getElementById('notice').textContent, /不能占用设备格/);
+  assert.match(h.doc.getElementById('notice').textContent, /机器人占用该检查点/);
 });
 
 test('slow fire edit and automatic step share a queue; a paused edit invalidates the waiting step', async () => {
@@ -411,14 +551,13 @@ test('a detached retry control cannot photograph an old scene after reset', asyn
   assert.equal(captures, 1); assert.equal(photos(h).length, 0);
 });
 
-test('new fire and device events are processed in ID order, and observed wording never claims PNG completion', async () => {
+test('new fire and device events are processed in ID order without a fire banner', async () => {
   let value = snapshot(); const h = setup(async () => reply(value, false));
   await h.app.refresh(); await flush();
   value = fireState({ events: [fireEvent(), fireEvent(2, { category: 'device', fire_id: null, device_id: 'D1', name: '故障设备' })] });
   await h.app.refresh(); await flush();
   assert.deepEqual(photos(h).map(p => p.dataset.eventId), ['2', '1']);
-  assert.match(h.doc.getElementById('fireAlert').textContent, /已观察/);
-  assert.doesNotMatch(h.doc.getElementById('fireAlert').textContent, /已拍照/);
+  assert.equal(h.doc.getElementById('fireCount').textContent, '1');
 });
 
 test('malformed event IDs/categories/coordinates cannot generate evidence or replace valid state', async () => {
@@ -618,4 +757,344 @@ test('C9 POST edit/step/reset snapshots update metrics; PNG failure cannot alter
   await h.app.reset(); await flush();
   assert.deepEqual(metricText(h), ['0', '0 / 4', '0%', '0', '0', '0']);
   assert.match(h.doc.getElementById('metricsStatus').textContent, /场景 2/);
+});
+
+
+// C10: real-state cases, PNG completion and human acknowledgement.
+const incident = (status = 'photo_pending', patch = {}) => ({ id: 'F1', fire_id: 'F1', x: 3, y: 1,
+  status, photo_event_id: 1, ...patch });
+const caseState = (status = 'photo_pending', patch = {}) => fireState({ incidents: [incident(status)], ...patch });
+const caseButton = h => h.doc.getElementById('incidentList').children[0]?.children.find(c => c.tag === 'button');
+const caseText = h => h.doc.getElementById('incidentList').children.map(c => c.children.map(x => x.textContent).join(' ')).join(' ');
+
+test('C10 displays PNG and download BEFORE completion; confirms separately without clearing or recapturing', async () => {
+  let current = snapshot(), captures = 0;
+  const h = setup(async (path, options) => {
+    if (path === '/api/photo/complete') {
+      assert.equal(photos(h).length, 1);
+      assert.ok(photos(h)[0].children.some(c => c.tag === 'a' && c.download));
+      assert.deepEqual(JSON.parse(options.body), { scene_id: 1, event_id: 1 });
+      current = caseState('photographed');
+    }
+    if (path === '/api/fire/ack') {
+      assert.deepEqual(JSON.parse(options.body), { scene_id: 1, fire_id: 'F1' });
+      current = caseState('acknowledged');
+    }
+    return reply(current, path !== '/api/state');
+  });
+  const create = h.doc.createElement;
+  h.doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.toDataURL = () => { captures++; return 'data:image/png;base64,TEST'; }; return e; };
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+  assert.match(caseText(h), /已拍照/);
+  const confirm = caseButton(h); assert.match(confirm.textContent, /确认已查看/);
+  await confirm.click(); await flush(); await confirm.click(); await flush();
+  assert.equal(h.calls.filter(([p]) => p === '/api/fire/ack').length, 1);
+  assert.match(caseText(h), /已人工确认/); assert.equal(current.fires.length, 1);
+  await h.app.refresh(); assert.equal(captures, 1);
+  assert.equal(h.calls.some(([p]) => p === '/api/fire'), false);
+});
+
+test('C10 failed report keeps exact PNG; explicit retry only, duplicate clicks serialize', async () => {
+  let current = snapshot(), reports = 0, captures = 0; const gate = deferred();
+  const h = setup(async path => {
+    if (path === '/api/photo/complete') {
+      reports++;
+      if (reports === 1) throw new TypeError('offline');
+      await gate.promise; current = caseState('photographed');
+    }
+    return reply(current, path !== '/api/state');
+  });
+  const create = h.doc.createElement;
+  h.doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.toDataURL = () => { captures++; return 'data:image/png;base64,TEST'; }; return e; };
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.equal(reports, 1); assert.equal(captures, 1); assert.match(caseButton(h).textContent, /重试上报/);
+  const png = photos(h)[0].children[0].src;
+  await h.app.refresh(); await flush(); assert.equal(reports, 1);
+  const button = caseButton(h); const a = button.click(); const b = button.click(); await flush();
+  assert.equal(reports, 2); gate.resolve(); await Promise.all([a,b]); await flush();
+  assert.equal(captures, 1); assert.equal(photos(h)[0].children[0].src, png);
+});
+
+test('C10 failed PNG never reports; explicit original-snapshot retry reports once', async () => {
+  let current = snapshot(), fail = true;
+  const h = setup(async path => { if (path === '/api/photo/complete') current = caseState('photographed'); return reply(current, path !== '/api/state'); });
+  const create = h.doc.createElement;
+  h.doc.createElement = tag => { const e = create(tag); if (tag === 'canvas') e.toDataURL = () => { if (fail) throw Error('PNG blocked'); return 'data:image/png;base64,TEST'; }; return e; };
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.equal(h.calls.some(([p]) => p === '/api/photo/complete'), false);
+  fail = false; current = caseState('photo_pending', { robot: [4,4] }); await h.app.refresh(); await flush();
+  await retryButton(photos(h)[0]).click(); await flush();
+  assert.match(photoText(photos(h)[0]), /机器人 \(2, 1\)/);
+  assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+});
+
+test('C10 historical pending needs explicit capture and labels current snapshot honestly', async () => {
+  let current = caseState('photo_pending', { robot: [7,7] });
+  const h = setup(async path => { if (path === '/api/photo/complete') current = caseState('photographed'); return reply(current, path !== '/api/state'); });
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 0); assert.equal(h.calls.length, 1);
+  assert.match(caseButton(h).textContent, /当前场景补拍/);
+  await caseButton(h).click(); await flush();
+  assert.equal(photos(h).length, 1); assert.match(photoText(photos(h)[0]), /当前场景补拍/);
+  assert.match(photoText(photos(h)[0]), /机器人 \(7, 7\)/);
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+});
+
+test('C10 cleared case is terminal; detached retry cannot report or capture', async () => {
+  let current = caseState(); const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush(); const old = caseButton(h); assert.ok(old);
+  current = caseState('cleared', { fires: [] }); await h.app.refresh(); await flush();
+  await old.click(); await flush(); assert.equal(photos(h).length, 0);
+  assert.equal(h.calls.some(([p]) => p === '/api/photo/complete'), false);
+  assert.match(caseText(h), /已清除/); assert.equal(caseButton(h), undefined);
+});
+
+test('C10 replay locks pending capture and confirmation; changed case exits replay', async () => {
+  let current = caseState('photo_pending', { mode: 'paused' });
+  const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush(); const old = caseButton(h); assert.ok(old);
+  h.app.playReplay(); assert.equal(caseButton(h).disabled, true); await old.click();
+  assert.equal(h.calls.length, 1); assert.equal(photos(h).length, 0);
+  current = caseState('photographed', { mode: 'paused' }); await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('replayExit').disabled, true);
+  h.app.playReplay(); assert.equal(caseButton(h).disabled, true); await caseButton(h).click();
+  assert.equal(h.calls.some(([p]) => p === '/api/fire/ack'), false);
+});
+
+test('C10 reset waits for in-flight report, ignores late result and invalidates detached case actions', async () => {
+  let current = snapshot(); const gate = deferred();
+  const h = setup(async path => { if (path === '/api/photo/complete') return gate.promise;
+    if (path === '/api/reset') current = snapshot({ scene_id: 2 }); return reply(current, path !== '/api/state'); });
+  await h.app.refresh(); await flush(); current = caseState(); const refreshing = h.app.refresh(); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete'); const old = caseButton(h);
+  const resetting = h.app.reset(); await flush(); assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+  gate.resolve(reply(caseState('photographed'))); await Promise.all([refreshing,resetting]); await flush();
+  if (old) await old.click();
+  assert.equal(photos(h).length, 0); assert.equal(h.calls.at(-1)[0], '/api/reset');
+  assert.equal(h.doc.getElementById('incidentList').children.length, 1);
+});
+
+test('C10 malformed/missing cases rejected instead of displaying fictitious completion', () => {
+  const { validateState } = require('./app.js');
+  for (const incidents of [undefined, {}, [incident('finished')], [incident('alerted')],
+    [incident('photo_pending', { photo_event_id: null })], [incident('photographed', { x: 18 })],
+    [incident('photographed', { fire_id: 'F2' })], [incident(), incident()]]) {
+    assert.throws(() => validateState(snapshot({ incidents })));
+  }
+});
+
+
+test('C10 automatic loop waits for reporting, then schedules exactly one next step', async () => {
+  const report = deferred(); let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/start') current = snapshot({ mode: 'running' });
+    if (path === '/api/step') current = caseState('photo_pending', { mode: 'running' });
+    if (path === '/api/photo/complete') return report.promise;
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick();
+  assert.equal(h.calls.at(-1)[0], '/api/photo/complete');
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 0);
+  assert.equal(h.calls.filter(([p]) => p === '/api/step').length, 1);
+  report.resolve(reply(caseState('photographed', { mode: 'running' }))); await flush();
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 1);
+});
+
+test('C10 report failure stops automatic loop; recovery showing cleared never retries', async () => {
+  let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/start') current = snapshot({ mode: 'running' });
+    if (path === '/api/step') current = caseState('photo_pending', { mode: 'running' });
+    if (path === '/api/photo/complete') { current = caseState('cleared', { fires: [], mode: 'running' }); throw Error('已清除'); }
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); await h.app.start(); await flush(); await h.tick(); await flush();
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 0);
+  assert.match(caseText(h), /已清除/); assert.equal(photos(h).length, 1);
+  await h.app.refresh(); await flush(); assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+});
+
+test('C10 successful report with lost response recovers authoritative status without recapture', async () => {
+  let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/photo/complete') { current = caseState('acknowledged'); throw Error('response lost'); }
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); current = caseState(); await h.app.refresh(); await flush();
+  assert.match(caseText(h), /已人工确认/); assert.equal(caseButton(h), undefined);
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
+  assert.equal(h.calls.filter(([p]) => p === '/api/photo/complete').length, 1);
+});
+
+test('C10 failed acknowledgement can retry; reset invalidates detached acknowledgement', async () => {
+  let current = caseState('photographed'), attempts = 0;
+  const h = setup(async path => {
+    if (path === '/api/fire/ack') { attempts++; if (attempts === 1) throw Error('暂时失败'); current = caseState('acknowledged'); }
+    if (path === '/api/reset') current = snapshot({ scene_id: 2 });
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush(); const old = caseButton(h);
+  await old.click(); await flush(); assert.match(caseText(h), /待人工确认/);
+  await caseButton(h).click(); await flush(); assert.match(caseText(h), /已人工确认/);
+  await h.app.reset(); await flush(); await old.click(); assert.equal(attempts, 2);
+});
+
+test('C10 device PNG never calls fire completion or acknowledgement', async () => {
+  let current = snapshot(); const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  current = snapshot({ events: [fireEvent(1, { category: 'device', fire_id: null, device_id: 'D1' })] });
+  await h.app.refresh(); await flush(); assert.equal(photos(h).length, 1);
+  assert.equal(h.calls.some(([p]) => /photo\/complete|fire\/ack/.test(p)), false);
+});
+
+test('checkpoint fire tool rejects empty ground without stopping the active patrol', async () => {
+  const devices = [{ id: 'D1', name: '设备1', x: 3, y: 2, checked: false, fault: false }];
+  const h = setup(async path => reply(snapshot({ devices, mode: path === '/api/start' ? 'running' : 'idle' }), path !== '/api/state'));
+  await h.app.refresh(); await h.app.start(); await flush();
+  h.doc.getElementById('toolFire').click();
+  await h.doc.getElementById('map').click({ clientX: 211, clientY: 291 }); await flush();
+  assert.equal(h.calls.some(([path]) => path === '/api/fire'), false);
+  assert.match(h.doc.getElementById('notice').textContent, /检查点/);
+  assert.equal([...h.timers.values()].filter(t => t.ms === 400).length, 1);
+});
+
+test('photographed checkpoint does not wait for acknowledgement before following patrol steps', async () => {
+  let current = snapshot(), steps = 0;
+  const h = setup(async path => {
+    if (path === '/api/start') current = snapshot({ mode: 'running' });
+    if (path === '/api/step') current = caseState(++steps === 1 ? 'photo_pending' : 'photographed', { mode: steps < 3 ? 'running' : 'complete', steps });
+    if (path === '/api/photo/complete') current = caseState('photographed', { mode: 'running', steps });
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  await h.tick(); await flush(); await h.tick(); await flush(); await h.tick(); await flush();
+  assert.equal(steps, 3);
+  assert.equal(h.doc.getElementById('mode').textContent, '已完成');
+  assert.equal(h.calls.filter(([path]) => path === '/api/photo/complete').length, 1);
+  assert.equal(h.calls.some(([path]) => path === '/api/fire/ack'), false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('random checkpoint button disables when all points are burning or occupied, and recovers after clearing', async () => {
+  const devices = [{ id: 'D1', name: '设备1', x: 3, y: 2, checked: false, fault: false },
+    { id: 'D2', name: '设备2', x: 14, y: 2, checked: false, fault: false }];
+  let current = snapshot({ devices, robot: [14, 2], fires: [{ id: 'F1', x: 3, y: 2, observed: false }] });
+  const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('randomFire').disabled, true);
+  await h.doc.getElementById('randomFire').click(); await flush();
+  assert.equal(h.calls.some(([path]) => path === '/api/random-fire'), false);
+  current = snapshot({ devices, robot: [14, 2] });
+  await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('randomFire').disabled, false);
+  await h.doc.getElementById('randomFire').click(); await flush();
+  assert.equal(h.calls.at(-1)[0], '/api/random-fire');
+});
+
+const blockedNavigation = {waiting:true,trapped:false,blocked:[{kind:'device',id:'D3'}]};
+test('blocked waiting displays reason and polls GET without stepping until edit restores route', async () => {
+  let current=snapshot();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/obstacle') current=snapshot({mode:'running'});
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  assert.equal(h.doc.getElementById('mode').textContent,'受阻等待');
+  assert.match(h.doc.getElementById('notice').textContent,/D3/);
+  await h.tick(1000); await flush();
+  assert.equal(h.calls.at(-1)[0],'/api/state');
+  assert.equal(h.calls.some(([p])=>p==='/api/step'),false);
+  await h.app.obstacle(3,8); await flush();
+  assert.equal([...h.timers.values()].filter(t=>t.ms===400).length,1);
+  assert.equal([...h.timers.values()].filter(t=>t.ms===1000).length,0);
+  await h.tick(); await flush(); assert.equal(h.calls.at(-1)[0],'/api/step');
+});
+test('pause while blocked cancels polling and clearing does not restart local patrol', async () => {
+  let current=snapshot();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/pause') current=snapshot({mode:'paused',navigation:{...blockedNavigation,waiting:false}});
+    if(path==='/api/obstacle') current=snapshot({mode:'paused'});
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  const stale=[...h.timers.values()].find(t=>t.ms===1000); assert.ok(stale);
+  await h.app.pause(); await flush(); stale.fn(); await flush();
+  await h.app.obstacle(3,8); await flush(); assert.equal(h.timers.size,0);
+  assert.equal(h.calls.some(([p])=>p==='/api/step'),false);
+});
+test('blocked targets stay visible while reachable work continues and after refresh', async () => {
+  const h=setup(async path=>reply(snapshot({mode:'running',navigation:{...blockedNavigation,waiting:false}}),path!=='/api/state'));
+  await h.app.refresh(); await flush(); assert.match(h.doc.getElementById('notice').textContent,/D3.*受阻/);
+  await h.app.start(); await h.app.obstacle(2,2); await flush();
+  assert.match(h.doc.getElementById('notice').textContent,/D3.*受阻/);
+});
+
+test('waiting locks manual controls; an edit invalidates a timer already queued behind it', async () => {
+  let current=snapshot(); const edit=deferred();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/obstacle') { await edit.promise; current=snapshot({mode:'running'}); }
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  assert.equal(h.doc.getElementById('manualControls').disabled,true);
+  const old=[...h.timers.values()].find(t=>t.ms===1000);
+  const editing=h.app.obstacle(3,8); await flush(); old.fn(); await flush();
+  edit.resolve(); await editing; await flush();
+  assert.equal(h.calls.filter(([p])=>p==='/api/step').length,0);
+  old.fn(); await flush(); // A cancelled browser callback must not touch the new timer.
+  assert.equal(h.calls.filter(([p])=>p==='/api/step').length,0);
+  await h.tick(); await flush();
+  assert.equal(h.calls.filter(([p])=>p==='/api/step').length,1);
+});
+
+test('waiting poll observes external clear and resumes exactly one loop', async () => {
+  let current=snapshot();
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  current=snapshot({mode:'running'});
+  await h.tick(1000); await flush();
+  assert.equal(h.calls.at(-1)[0],'/api/state');
+  assert.equal([...h.timers.values()].filter(t=>t.ms===400).length,1);
+  await h.tick(); await flush(); assert.equal(h.calls.at(-1)[0],'/api/step');
+});
+
+test('waiting poll failure retains its error and stops; reset cannot revive a stale poll', async () => {
+  let current=snapshot(), fail=false;
+  const h=setup(async path=>{
+    if(path==='/api/start') current=snapshot({mode:'paused',navigation:blockedNavigation});
+    if(path==='/api/reset') current=snapshot({scene_id:2});
+    if(fail) { fail=false; throw Error('连接断开'); }
+    return reply(current,path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  fail=true; await h.tick(1000); await flush();
+  assert.match(h.doc.getElementById('notice').textContent,/连接断开/);
+  assert.equal(h.timers.size,0);
+  await h.app.start(); await flush();
+  const stale=[...h.timers.values()].find(t=>t.ms===1000);
+  await h.app.reset(); await flush(); stale.fn(); await flush();
+  assert.equal(h.timers.size,0); assert.equal(h.calls.at(-1)[0],'/api/reset');
+});
+
+
+test('five-round defaults load and reset; single mode remains selectable', async () => {
+  const config = {mode:'cycle', rounds:5, fire_rule:'per_round', fire_probability:25, rest_seconds:6};
+  const h = setup(async path => reply(snapshot({scene_id:path === '/api/reset' ? 2:1,
+    patrol:patrol({config, round_id:0, phase:'ready', auto_requested:false})}), path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  const value = id => String(h.doc.getElementById(id).value);
+  assert.equal(value('patrolMode'), 'cycle'); assert.equal(value('patrolRounds'), '5');
+  assert.equal(value('fireRule'), 'per_round'); assert.equal(value('restSeconds'), '6');
+  h.doc.getElementById('patrolMode').value = 'single'; h.doc.getElementById('patrolMode').change();
+  assert.equal(value('patrolRounds'), '1'); assert.equal(value('fireRule'), 'first_start');
+  h.doc.getElementById('patrolMode').value = 'cycle'; h.doc.getElementById('patrolMode').change();
+  assert.equal(value('patrolRounds'), '5'); assert.equal(value('fireRule'), 'per_round');
+  await h.app.reset(); await flush();
+  assert.equal(value('patrolRounds'), '5'); assert.equal(value('restSeconds'), '6');
 });

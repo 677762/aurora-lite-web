@@ -5,7 +5,7 @@
 - D2 提供 `is_walkable()` 与 `bfs()`：四邻等权、固定上右下左顺序，只读地图。
 - D3 提供 `move()` 与 `reset()`：手动移动一格、按合同恢复初始场景；reset 不替换锁。
 - D4 提供 `start()`、`pause()`、`step()`：每次 step 最多移动一格，后端无自动计时器。
-- D5 提供 `fire()` 与 `random_fire()`：未观察火情优先，安全邻格观察并产生一次拍照请求。
+- D5 提供 `fire()` 与 `random_fire()`：按检查点顺序，安全邻格观察并产生一次拍照请求。
 - D6 提供 `obstacle()` 与 `fault()`：动态障碍切换与设备故障切换，编辑后即时安全重规划。
 - `GET /api/state` 只读返回原始状态快照。
 - C3 仅公开首页、样式和绘图脚本的固定 GET/HEAD 路径，不公开仓库目录。
@@ -26,6 +26,8 @@ from pathlib import Path
 from threading import RLock
 from urllib.parse import urlsplit
 import json
+import time
+from copy import deepcopy
 import random
 import select
 import sys
@@ -53,9 +55,9 @@ WALLS = (
 )
 DEVICES = (
     {"id": "D1", "name": "设备1", "x": 3, "y": 2, "fault": False, "checked": False},
-    {"id": "D2", "name": "设备2", "x": 14, "y": 2, "fault": False, "checked": False},
-    {"id": "D3", "name": "设备3", "x": 3, "y": 9, "fault": False, "checked": False},
-    {"id": "D4", "name": "设备4", "x": 14, "y": 9, "fault": False, "checked": False},
+    {"id": "D2", "name": "设备2", "x": 3, "y": 9, "fault": False, "checked": False},
+    {"id": "D3", "name": "设备3", "x": 14, "y": 9, "fault": False, "checked": False},
+    {"id": "D4", "name": "设备4", "x": 14, "y": 2, "fault": False, "checked": False},
 )
 
 # 合同第 4 节：四邻等权，固定邻居顺序 上、右、下、左。
@@ -66,6 +68,7 @@ MOVE_DELTAS = {"up": (0, -1), "right": (1, 0), "down": (0, 1), "left": (-1, 0)}
 
 # 已实现的 API 路径：错误方法返回 405；其他路径仍为 404。
 IMPLEMENTED_PATHS = frozenset({
+    "/api/patrol/config", "/api/patrol/next", "/api/patrol/depart",
     "/api/state", "/api/move", "/api/reset",
     "/api/start", "/api/pause", "/api/step",
     "/api/fire", "/api/random-fire",
@@ -73,7 +76,7 @@ IMPLEMENTED_PATHS = frozenset({
     "/api/photo/complete", "/api/fire/ack",
 })
 
-COMPLETE_MESSAGE = "任务完成：全部设备已巡检，现存火情均已观察。"
+COMPLETE_MESSAGE = "本轮已按顺序巡检并返回初始位置；已过点的新火情留待下一轮。"
 MAX_TRAIL_POINTS = 1000  # D8：轨迹最多保留最新 1000 个位置
 
 
@@ -118,6 +121,8 @@ def _reconstruct_route(previous, end) -> list[list[int]]:
     route.reverse()
     return route
 
+START_FIRE_PROBABILITY = 0.25
+
 MAX_BODY_BYTES = 65536  # 合同第 2 节：超过 65536 字节的请求体返回 413
 DRAIN_LIMIT_BYTES = 1024 * 1024  # 413 前最多丢弃这么多字节，避免连接被 RST 打断
 DRAIN_TIMEOUT_SECONDS = 0.2
@@ -149,6 +154,92 @@ class World:
         self.trail: list[list[int]] = [list(START)]
         self.trail_truncated = False
         self.replans = 0
+        self._startup_fire_checked = False
+        self._auto_requested = False
+        self._reset_patrol_unlocked()
+
+    def _reset_patrol_unlocked(self) -> None:
+        self.patrol_config = dict(mode="cycle", rounds=5, fire_rule="per_round",
+                                  fire_probability=25, rest_seconds=6)
+        self.round_id = 0
+        self._patrol_phase = "ready"
+        self._depart_at = None
+        self._round_start_steps = 0
+        self._round_event_start = 0
+        self._round_history = []
+
+    def configure_patrol(self, mode, rounds, fire_rule, fire_probability, rest_seconds):
+        with self._lock:
+            if (mode not in ("single", "cycle") or fire_rule not in ("off", "first_start", "per_round")
+                    or type(rounds) is not int or not 1 <= rounds <= 20
+                    or (mode == "single" and rounds != 1)
+                    or type(fire_probability) is not int or not 0 <= fire_probability <= 100
+                    or type(rest_seconds) is not int or not 0 <= rest_seconds <= 60):
+                return False, "巡检配置无效：轮数 1–20，概率 0–100%，停靠 0–60 秒。", None
+            if self.round_id:
+                return False, "本场景已经开始巡检，请重置后再修改配置。", None
+            self.patrol_config = dict(mode=mode, rounds=rounds, fire_rule=fire_rule,
+                                      fire_probability=fire_probability, rest_seconds=rest_seconds)
+            return True, "巡检配置已保存。", self._snapshot_unlocked()
+
+    def _draw_round_fires_unlocked(self) -> None:
+        rule = self.patrol_config["fire_rule"]
+        draw = rule == "per_round" or (rule == "first_start" and not self._startup_fire_checked)
+        self._startup_fire_checked = True
+        if draw:
+            for x, y in self._fire_candidates_unlocked():
+                if random.random() < self.patrol_config["fire_probability"] / 100:
+                    self._add_fire_unlocked(x, y)
+
+    def _has_next_round_unlocked(self) -> bool:
+        return self.patrol_config["mode"] == "cycle" and 0 < self.round_id < self.patrol_config["rounds"]
+
+    def next_round(self, scene_id, round_id):
+        with self._lock:
+            if (not _is_positive_int(scene_id) or not _is_positive_int(round_id)
+                    or scene_id != self.scene_id):
+                return False, "场景或轮号无效。", None
+            if round_id == self.round_id - 1:
+                return True, "该轮已完成切换，未重复启动。", self._snapshot_unlocked()
+            if (round_id != self.round_id or not self._has_next_round_unlocked()
+                    or self.mode != "complete" or self.robot != list(START)
+                    or not all(d["checked"] for d in self.devices)
+                    or not self._auto_requested):
+                return False, "本轮尚未返程完成、已暂停或没有下一轮。", None
+            if any(c["status"] == "photo_pending" for c in self.incidents):
+                return False, "仍有照片未完成上报，请先重试照片。", None
+            # Retain any late, unobserved fire for the next ordered visit.
+            self.fires = [f for f in self.fires if not f["observed"]]
+            for device in self.devices:
+                device["checked"] = False
+            self.round_id += 1
+            self._round_start_steps = self.steps
+            self._round_event_start = self.event_seq
+            self._draw_round_fires_unlocked()
+            self._plan_next_unlocked()
+            self._patrol_phase = "resting"
+            self.mode = "paused"
+            self._depart_at = int(time.time() * 1000) + self.patrol_config["rest_seconds"] * 1000
+            self.logs.append(f"上一轮模拟结果已归档；第 {self.round_id} 轮火情已准备，在初始位置停靠 {self.patrol_config['rest_seconds']} 秒。归档不代表灭火或人工确认。")
+            return True, "下一轮已准备，正在停靠。", self._snapshot_unlocked()
+
+    def depart(self, scene_id, round_id):
+        """Timer departure may not revive a paused/reset/advanced patrol."""
+        with self._lock:
+            if (not _is_positive_int(scene_id) or not _is_positive_int(round_id)
+                    or scene_id != self.scene_id or round_id != self.round_id
+                    or self._patrol_phase != "resting" or not self._auto_requested):
+                return False, "停靠状态已变化或自动巡检已暂停，请刷新状态。", None
+            return self.start()
+
+    def _patrol_snapshot_unlocked(self):
+        checked = {(d["x"], d["y"]) for d in self.devices if d["checked"]}
+        return {"config": dict(self.patrol_config), "round_id": self.round_id,
+                "phase": self._patrol_phase, "depart_at": self._depart_at,
+                "auto_requested": self._auto_requested,
+                "history": deepcopy(self._round_history),
+                "deferred_fire_ids": [f["id"] for f in self.fires
+                                      if not f["observed"] and (f["x"], f["y"]) in checked]}
 
     def snapshot(self) -> dict:
         """返回与内部状态无共享引用的深复制，调用方修改不会影响 World。"""
@@ -166,6 +257,7 @@ class World:
             target = (self.robot[0] + dx, self.robot[1] + dy)
             if not self._walkable_unlocked(target):
                 return False, "前方有墙、障碍或火情危险区，不能进入。", None
+            self._auto_requested = False
             self.robot = [target[0], target[1]]
             self.steps += 1
             self._append_trail_unlocked()
@@ -197,25 +289,39 @@ class World:
             self.trail = [list(START)]
             self.trail_truncated = False
             self.replans = 0
+            self._startup_fire_checked = False
+            self._auto_requested = False
+            self._reset_patrol_unlocked()
             return True, "场景已重置。", self._snapshot_unlocked()
 
     def start(self) -> tuple[bool, str, dict]:
-        """按合同选择目标（未观察火情优先）并进入 running；不移动、不观察、不发事件。"""
+        """Start/resume the current round without rerolling or skipping checkpoints."""
         with self._lock:
             if self.mode == "running":
                 return True, "自动巡检已在运行。", self._snapshot_unlocked()
+            self._auto_requested = True
+            if self.round_id == 0:
+                self.round_id = 1
+                self._round_start_steps = self.steps
+                self._round_event_start = self.event_seq
+                self._draw_round_fires_unlocked()
+            if self._patrol_phase == "resting" and time.time() * 1000 < self._depart_at:
+                return True, "正在初始位置停靠，沿用本轮火情。", self._snapshot_unlocked()
+            self._patrol_phase = "active"
+            self._depart_at = None
             status = self._plan_next_unlocked()
             if status == "ok":
                 self.mode = "running"
-                self.logs.append(f"自动巡检已启动：目标 {self.target}。")
+                self.logs.append(f"第 {self.round_id} 轮自动巡检已启动：目标 {self.target}。")
                 return True, "自动巡检已启动。", self._snapshot_unlocked()
             if status == "complete":
                 return True, COMPLETE_MESSAGE, self._snapshot_unlocked()
-            return True, "有待办目标暂不可达，已安全暂停。", self._snapshot_unlocked()
+            return True, "当前顺序目标不可达，等待道路恢复。", self._snapshot_unlocked()
 
     def pause(self) -> tuple[bool, str, dict]:
         """running 改为 paused；其他模式保持不变且不重复记日志。"""
         with self._lock:
+            self._auto_requested = False
             if self.mode == "running":
                 self.mode = "paused"
                 self.logs.append("自动巡检已暂停。")
@@ -232,6 +338,9 @@ class World:
                 return True, COMPLETE_MESSAGE, self._snapshot_unlocked()
             if status == "paused":
                 return True, "目标不可达，已安全暂停。", self._snapshot_unlocked()
+            if self.target_kind == "home":
+                self._move_one_step_unlocked()
+                return self._finish_step_unlocked(self._plan_next_unlocked(), "正在返回初始位置。")
             if self.target_kind == "fire":
                 return self._step_fire_unlocked()
             return self._step_device_unlocked()
@@ -355,40 +464,59 @@ class World:
         return next((fire for fire in self.fires if fire["id"] == self.target), None)
 
     def _plan_next_unlocked(self) -> str:
-        """按合同选择下一目标：未观察火情优先，其次未检查设备。"""
-        pending_fires = [fire for fire in self.fires if not fire["observed"]]
-        if pending_fires:
-            chosen = self._choose_fire_unlocked(pending_fires)
-            if chosen is None:
-                self._set_paused_fire_unlocked(min(pending_fires, key=_fire_order))
-                return "paused"
-            fire, route = chosen
-            self.target = fire["id"]
-            self.target_kind = "fire"
+        """Only the earliest unchecked device is eligible; then physically return home."""
+        pending = sorted(self._unchecked_devices_unlocked(), key=_device_order)
+        if pending:
+            device = pending[0]
+            fire = next((f for f in self.fires
+                         if (f["x"], f["y"]) == (device["x"], device["y"])), None)
+            if fire is not None:
+                route = self._fire_route_unlocked(fire)
+                if not route:
+                    self._set_paused_fire_unlocked(fire)
+                    return "paused"
+                self.target, self.target_kind = fire["id"], "fire"
+            else:
+                route = self.bfs(tuple(self.robot), (device["x"], device["y"]))
+                if not route:
+                    self._set_paused_device_unlocked(device)
+                    return "paused"
+                self.target, self.target_kind = device["id"], "device"
             self.path = [list(cell) for cell in route]
             return "ok"
-        pending_devices = self._unchecked_devices_unlocked()
-        if pending_devices:
-            chosen_device = self._choose_device_unlocked()
-            if chosen_device is None:
-                self._set_paused_device_unlocked(min(pending_devices, key=_device_order))
-                return "paused"
-            device, route = chosen_device
-            self.target = device["id"]
-            self.target_kind = "device"
-            self.path = [list(cell) for cell in route]
-            return "ok"
+        if self.robot != list(START):
+            route = self.bfs(tuple(self.robot), tuple(START))
+            was_waiting = self.mode == "paused" and self.target_kind == "home" and not self.path
+            self.target, self.target_kind, self.path = "START", "home", route
+            if route:
+                return "ok"
+            self.mode = "paused"
+            if not was_waiting:
+                self.logs.append("返回初始位置的道路不可达，等待道路恢复；本轮尚未结束。")
+            return "paused"
         self._set_complete_unlocked()
         return "complete"
 
     def _set_complete_unlocked(self) -> None:
         was_complete = self.mode == "complete"
         self.mode = "complete"
-        self.target = None
-        self.target_kind = None
+        self.target = self.target_kind = None
         self.path = []
+        if self.round_id:
+            self._patrol_phase = "finished"
+            if not any(r["round_id"] == self.round_id for r in self._round_history):
+                self._round_history.append({
+                    "round_id": self.round_id,
+                    "steps": self.steps - self._round_start_steps,
+                    "end_robot": list(self.robot),
+                    "devices": deepcopy(self.devices),
+                    "fires": deepcopy(self.fires),
+                    "event_ids": [e["id"] for e in self.events if e["id"] > self._round_event_start],
+                })
+        if not self._has_next_round_unlocked():
+            self._auto_requested = False
         if not was_complete:
-            self.logs.append(COMPLETE_MESSAGE)
+            self.logs.append(f"第 {self.round_id} 轮已按顺序巡检并返回初始位置。")
 
     def _set_paused_fire_unlocked(self, fire: dict) -> None:
         already = (self.mode == "paused" and self.target == fire["id"]
@@ -399,7 +527,7 @@ class World:
         self.path = []
         if not already:
             self.logs.append(
-                f"火情 {fire['id']} 的安全观察点均不可达，自动巡检已安全暂停。")
+                f"火情 {fire['id']} 的安全观察点均不可达，请清理道路。")
 
     def _set_paused_device_unlocked(self, device: dict) -> None:
         already = (self.mode == "paused" and self.target == device["id"]
@@ -409,39 +537,12 @@ class World:
         self.target_kind = "device"
         self.path = []
         if not already:
-            self.logs.append(f"{device['name']} 不可达，自动巡检已安全暂停。")
+            self.logs.append(f"{device['name']} 不可达，请清理道路。")
 
     def _pause_unreachable_unlocked(self) -> None:
-        pending_fires = [fire for fire in self.fires if not fire["observed"]]
-        if pending_fires:
-            self._set_paused_fire_unlocked(min(pending_fires, key=_fire_order))
-            return
-        pending_devices = self._unchecked_devices_unlocked()
-        if pending_devices:
-            self._set_paused_device_unlocked(min(pending_devices, key=_device_order))
-            return
-        self._set_complete_unlocked()
+        self._plan_next_unlocked()
 
     def _ensure_plan_unlocked(self) -> str:
-        """执行前验证计划；出现未观察火情或目标失效/不可达时重新选择。"""
-        if any(not fire["observed"] for fire in self.fires) \
-                and self.target_kind != "fire":
-            return self._plan_next_unlocked()
-        if self.target_kind == "fire":
-            fire = self._target_fire_unlocked()
-            if fire is not None and not fire["observed"]:
-                route = self._fire_route_unlocked(fire)
-                if route:
-                    self.path = [list(cell) for cell in route]
-                    return "ok"
-        elif self.target_kind == "device":
-            device = self._target_device_unlocked()
-            if device is not None and not device["checked"]:
-                route = self.bfs((self.robot[0], self.robot[1]),
-                                 (device["x"], device["y"]))
-                if route:
-                    self.path = [list(cell) for cell in route]
-                    return "ok"
         return self._plan_next_unlocked()
 
     def _observe_fire_unlocked(self, fire: dict) -> None:
@@ -451,6 +552,7 @@ class World:
         self.events.append({
             "id": event_id,
             "type": "photo_required",
+            "round_id": self.round_id,
             "category": "fire",
             "fire_id": fire["id"],
             "device_id": None,
@@ -464,6 +566,13 @@ class World:
             incident["status"] = "photo_pending"
             incident["photo_event_id"] = event_id
         self.logs.append(f"已在安全位置观察火情 {fire['id']}，等待生成照片。")
+        # The burning checkpoint is inspected from the safe observation cell.
+        # Never route back into the fire or wait for a human acknowledgement.
+        device = next((item for item in self.devices
+                       if (item["x"], item["y"]) == (fire["x"], fire["y"])), None)
+        if device is not None and not device["checked"]:
+            self._complete_device_unlocked(device)
+            self.logs.append(f"检查点 {device['id']} 已在安全邻格完成检查；继续巡检。")
 
     def _add_incident_unlocked(self, fire: dict) -> None:
         """新增火点时立即建立 alerted 案件，坐标固定为火点坐标。"""
@@ -475,6 +584,16 @@ class World:
             "status": "alerted",
             "photo_event_id": None,
         })
+
+    def _add_fire_unlocked(self, x: int, y: int) -> dict:
+        """Caller validates the checkpoint; create one fire and its case."""
+        fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
+        self.next_fire_id += 1
+        self.fires.append(fire)
+        device = next(item for item in self.devices if (item["x"], item["y"]) == (x, y))
+        self.logs.append(f"检查点 {device['id']} 出现火情 {fire['id']}，请前往安全邻格观察。")
+        self._add_incident_unlocked(fire)
+        return fire
 
     def fire(self, x, y) -> tuple[bool, str, dict | None]:
         """同格有火则清除，否则新增 observed=false 火点；成功后即时重规划。"""
@@ -496,30 +615,22 @@ class World:
                 self._reselect_after_edit_unlocked(before_plan)
                 return True, f"已清除火情 {existing['id']}。", self._snapshot_unlocked()
             if not self._can_place_fire_unlocked((x, y)):
-                return False, "该格不可放置火点。", None
+                return False, "火情只能发生在未被机器人占用、尚未起火的检查点。", None
             before_plan = self._plan_signature_unlocked()
-            fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
-            self.next_fire_id += 1
-            self.fires.append(fire)
-            self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
-            self._add_incident_unlocked(fire)
+            fire = self._add_fire_unlocked(x, y)
             self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
     def random_fire(self, rng=None) -> tuple[bool, str, dict | None]:
-        """从全部合法新增格中随机新增一个火点；无合法格返回失败。"""
+        """从当前可用检查点中随机新增一个火点；无合法格返回失败。"""
         with self._lock:
             candidates = self._fire_candidates_unlocked()
             if not candidates:
-                return False, "没有可新增火点的空闲格。", None
+                return False, "没有可起火的检查点：均已起火或被机器人占用。", None
             chooser = rng if rng is not None else random
             x, y = chooser.choice(candidates)
             before_plan = self._plan_signature_unlocked()
-            fire = {"id": f"F{self.next_fire_id}", "x": x, "y": y, "observed": False}
-            self.next_fire_id += 1
-            self.fires.append(fire)
-            self.logs.append(f"火情 {fire['id']} 出现在 ({x}, {y})，请尽快前往安全观察。")
-            self._add_incident_unlocked(fire)
+            fire = self._add_fire_unlocked(x, y)
             self._reselect_after_edit_unlocked(before_plan)
             return True, f"已新增火情 {fire['id']}。", self._snapshot_unlocked()
 
@@ -620,10 +731,11 @@ class World:
         occupied = {(cell[0], cell[1]) for cell in self.walls}
         occupied |= {(cell[0], cell[1]) for cell in self.obstacles}
         occupied.add((self.robot[0], self.robot[1]))
-        occupied |= {(device["x"], device["y"]) for device in self.devices}
         occupied |= {(fire["x"], fire["y"]) for fire in self.fires}
-        return [(x, y) for y in range(self.height) for x in range(self.width)
-                if (x, y) not in occupied]
+        checkpoints = {(device["x"], device["y"]) for device in self.devices}
+        return sorted((cell for cell in checkpoints
+                       if self._inside_unlocked(cell) and cell not in occupied),
+                      key=lambda cell: (cell[1], cell[0]))
 
     def _can_place_fire_unlocked(self, cell) -> bool:
         return cell in self._fire_candidates_unlocked()
@@ -635,12 +747,16 @@ class World:
     def _reselect_after_edit_unlocked(self, before_plan) -> None:
         """编辑成功后立即重选目标；计划三元组实际改变时 replans 恰好 +1。"""
         previous_mode = self.mode
+        resting = self._patrol_phase == "resting"
         status = self._plan_next_unlocked()
         if self._plan_signature_unlocked() != before_plan:
             self.replans += 1
+        if resting:
+            self.mode = "paused"
+            return
         if status == "complete":
             return
-        if previous_mode == "running":
+        if self._auto_requested or previous_mode == "running":
             self.mode = "running" if status == "ok" else "paused"
             return
         if previous_mode == "complete":
@@ -660,6 +776,7 @@ class World:
         self.events.append({
             "id": self.event_seq,
             "type": "photo_required",
+            "round_id": self.round_id,
             "category": "device",
             "fire_id": None,
             "device_id": device["id"],
@@ -672,6 +789,9 @@ class World:
         """手动移动后刷新已有待办计划；无目标时不得遗留旧 path。"""
         if self.target is None or self.target_kind is None:
             self.path = []
+            return
+        if self.target_kind == "home":
+            self.path = self.bfs(tuple(self.robot), tuple(START))
             return
         if self.target_kind == "fire":
             fire = next((item for item in self.fires
@@ -706,6 +826,25 @@ class World:
             "replans": self.replans,
         }
 
+    def _navigation_unlocked(self) -> dict:
+        """Read-only reachability, including blocked tasks while others run."""
+        pending_cells = {(d["x"], d["y"]) for d in self.devices if not d["checked"]}
+        pending_fires = [f for f in self.fires if (f["x"], f["y"]) in pending_cells]
+        blocked = [{"kind": "fire", "id": f["id"]} for f in pending_fires
+                   if not self._fire_route_unlocked(f)]
+        fire_cells = {(f["x"], f["y"]) for f in pending_fires}
+        origin = tuple(self.robot)
+        blocked.extend({"kind": "device", "id": d["id"]}
+                       for d in self.devices if not d["checked"]
+                       and (d["x"], d["y"]) not in fire_cells
+                       and not self.bfs(origin, (d["x"], d["y"])))
+        if self.target_kind == "home" and not self.bfs(origin, tuple(START)):
+            blocked.append({"kind": "home", "id": "START"})
+        trapped = not any(self._walkable_unlocked((origin[0] + dx, origin[1] + dy))
+                          for dx, dy in DIRECTIONS)
+        return {"waiting": self.mode == "paused" and self._auto_requested and self._patrol_phase != "resting",
+                "trapped": trapped, "blocked": blocked}
+
     def _snapshot_unlocked(self) -> dict:
         """调用方需持有锁；返回与内部状态无共享引用的深复制。"""
         return {
@@ -728,6 +867,8 @@ class World:
             "trail": [list(cell) for cell in self.trail],
             "trail_truncated": self.trail_truncated,
             "metrics": self._metrics_unlocked(),
+            "navigation": self._navigation_unlocked(),
+            "patrol": self._patrol_snapshot_unlocked(),
         }
 
     def is_walkable(self, x, y) -> bool:
@@ -1000,6 +1141,24 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             if self._reject_body():
                 return
             path = urlsplit(self.path).path
+            if path in ("/api/patrol/config", "/api/patrol/next", "/api/patrol/depart"):
+                payload = self._json_object()
+                if payload is None:
+                    return
+                expected = ({"mode", "rounds", "fire_rule", "fire_probability", "rest_seconds"}
+                            if path.endswith("config") else {"scene_id", "round_id"})
+                if set(payload) != expected:
+                    self._error(400, "巡检请求字段不完整或包含多余字段。")
+                    return
+                action = {"/api/patrol/config": self.server.world.configure_patrol,
+                          "/api/patrol/next": self.server.world.next_round,
+                          "/api/patrol/depart": self.server.world.depart}[path]
+                ok, message, state = action(**payload)
+                if not ok:
+                    self._error(400, message)
+                    return
+                self._send_json({"ok": True, "message": message, "state": state})
+                return
             if path in ("/api/start", "/api/pause", "/api/step"):
                 payload = self._json_object()
                 if payload is None:

@@ -18,10 +18,10 @@ Python `server.py` 中的 `World` 保存唯一权威状态；HTTP 层校验请�
 | Canvas | 内部分辨率 720×480，每格 40×40；CSS 缩放不改变坐标 |
 | START | `[1,1]` |
 | 固定墙 | `[6,2] [6,3] [6,4] [6,5] [11,1] [11,2] [11,3] [8,7] [9,7] [10,7] [11,7] [4,8] [4,9] [4,10] [15,5] [15,6] [15,7] [15,8]`（18 格，五段错位短墙），其余格初始无墙 |
-| 设备 | D1/设备1 `[3,2]`；D2/设备2 `[14,2]`；D3/设备3 `[3,9]`；D4/设备4 `[14,9]` |
+| 设备 | D1/设备1 `[3,2]`；D2/设备2 `[3,9]`；D3/设备3 `[14,9]`；D4/设备4 `[14,2]` |
 | 初始状态 | 无动态障碍、无火点；全部设备 fault=false、checked=false；mode=idle、steps=0、target=null、target_kind=null、path=[]、logs=[]、events=[] |
 
-设备格可通行；不能在设备格放障碍或火点。固定墙、设备和 START 不重叠。reset 恢复上述场景。状态仅保存在当前服务进程内，不要求数据库；服务重启创建新 World，浏览器应重新初始化，不沿用旧页面的待发动作。
+无火的设备格可通行；设备格不能放障碍，火情仅允许发生在设备检查点。固定墙、设备和 START 不重叠。reset 恢复上述场景。状态仅保存在当前服务进程内，不要求数据库；服务重启创建新 World，浏览器应重新初始化，不沿用旧页面的待发动作。
 
 ## 2. HTTP 与统一错误语义
 
@@ -66,20 +66,20 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
 | steps | 非负整数；本场景手动与自动成功移动的总格数 |
 | devices | 4 个设备对象，按 D1～D4 排列 |
 | target | 当前目标 ID 字符串，或 null；不是坐标 |
-| target_kind | `fire`、`device` 或 null；与 target 同时为空或同时非空 |
+| target_kind | `fire`、`device`、`home` 或 null（返程时 target="START"）；与 target 同时为空或同时非空 |
 | path | 当前计划坐标对数组；有路时包括当前 robot 和目标到达格；无目标或无路为 `[]`；已经在到达格为 `[robot]` |
 | logs | 字符串数组，旧到新；reset 后为 `[]` |
 | events | 事件对象数组，按 ID 递增；本场景保留，不随 GET 消耗；reset 清空 |
 
-设备结构：`{"id":"D1","name":"设备1","x":3,"y":2,"fault":false,"checked":false}`。火点结构：`{"id":"F1","x":5,"y":4,"observed":false}`。火情 ID 在场景内递增、不复用；同一格移除后再添加是新火情 ID。reset 重启火情编号和事件编号；必须用 `(scene_id,id)` 联合识别。
+设备结构：`{"id":"D1","name":"设备1","x":3,"y":2,"fault":false,"checked":false}`。火点结构：`{"id":"F1","x":3,"y":2,"observed":false}`。火情 ID 在场景内递增、不复用；同一格移除后再添加是新火情 ID。reset 重启火情编号和事件编号；必须用 `(scene_id,id)` 联合识别。
 
 拍照事件结构如下。id 是场景内递增的正整数；category 仅 `fire` 或 `device`，另一类 ID 明确为 null；name 是展示名称。x/y 是被观察的火点或设备坐标，不是机器人位置。
 
 ```json
-{"id":7,"type":"photo_required","category":"fire","fire_id":"F1","device_id":null,"name":"火情 F1","x":5,"y":4}
+{"id":7,"type":"photo_required","round_id":1,"category":"fire","fire_id":"F1","device_id":null,"name":"火情 F1","x":3,"y":2}
 ```
 
-设备事件为 `category="device"`、`fire_id=null`、`device_id="D1"`，其余字段和类型相同。只有异常设备首次完成检查时生成一次设备拍照事件；正常设备不生成。火点在首次安全观察时生成一次火情事件。重复 step、暂停重启、GET 都不重复发出同一目标事件。
+设备事件为 `category="device"`、`fire_id=null`、`device_id="D1"`，其余字段和类型相同。round_id 为事件所属巡检轮号。只有异常设备在每轮首次完成检查时生成一次设备拍照事件；正常设备不生成。火点在首次安全观察时生成一次火情事件。重复 step、暂停重启、GET 都不重复发出同一目标事件。
 
 完整 D1 初始状态（D8/D9/D10 字段尚未接入）：
 
@@ -90,9 +90,9 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
   "obstacles":[],"fires":[],"robot":[1,1],"mode":"idle","steps":0,
   "devices":[
     {"id":"D1","name":"设备1","x":3,"y":2,"fault":false,"checked":false},
-    {"id":"D2","name":"设备2","x":14,"y":2,"fault":false,"checked":false},
-    {"id":"D3","name":"设备3","x":3,"y":9,"fault":false,"checked":false},
-    {"id":"D4","name":"设备4","x":14,"y":9,"fault":false,"checked":false}
+    {"id":"D2","name":"设备2","x":3,"y":9,"fault":false,"checked":false},
+    {"id":"D3","name":"设备3","x":14,"y":9,"fault":false,"checked":false},
+    {"id":"D4","name":"设备4","x":14,"y":2,"fault":false,"checked":false}
   ],
   "target":null,"target_kind":null,"path":[],"logs":[],"events":[]
 }
@@ -102,41 +102,65 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
 
 BFS 只在 Python 中用 `collections.deque` 实现，四邻接、每步等权。墙、动态障碍、全部 fires 坐标禁止进入，包括 observed=true、photographed 或 acknowledged 的火点。越界不可通行。相同最短路使用固定邻居顺序：上、右、下、左。
 
-目标选择先考虑未 observed 的火情，再考虑未 checked 的设备。同类中选择最短可达距离，距离相同按目标 ID 的数字序号；同一火点有多个同距离安全四邻格时，按到达格 `(y,x)` 升序选择。火情到达格本身必须可通行，不得为另一个火点。已 observed 火情继续阻挡移动，但不再反复要求观察。
+固定流程为 **START→D1→D2→D3→D4→START**。仅选择当前轮编号最小的未检查设备，火情不插队。轮到起火检查点时，在安全可达四邻格观察并完成该点检查；同距离安全邻格按到达格 `(y,x)` 升序选择。已 observed 火格始终禁行。全部设备检查后，用相同 BFS 实际逐格返回 START，返程计入 steps 和 trail，不传送。
 
-只要仍有未观察火情，就不继续普通设备任务；可达火情先处理，剩余火情全部无可达安全邻格时安全暂停。没有未观察火情时可先检查可达设备；剩余设备全部不可达也安全暂停。此时保留同类最小 ID 的未完成目标、path=[]，记录原因，不移动、不假报完成。
+当前顺序检查点或返程无路时 mode=paused、path=[]，保留当前目标等待道路恢复，不跳过该点。没有可通行四邻格时明确提示无出口。清障后保留自动意图则继续；明确暂停后须点击开始。
 
-`complete` 仅表示设备全部 checked 且现有火点全部 observed；它不表示 PNG 已成功、火情已确认或火已扑灭。照片和案件闭环可在 complete 继续处理。
+必填 navigation：`{"waiting":false,"trapped":false,"blocked":[]}`。waiting 表示保留自动意图的受阻等待，不包括起点停靠。blocked 列出不可达的尚未检查目标（起火点只列 fire，其他点列 device）；返程受阻包含 `{"kind":"home","id":"START"}`。GET 只读计算，不推进任务。
+
+complete 表示本轮全部检查点已按顺序巡检且实际回到 START；不表示 PNG 成功、人工确认或灭火。已经过的检查点随后新起火不折返，列入 patrol.deferred_fire_ids，下一轮处理；最后一轮须明确显示仍未观察，不能声称全部火情已处理。
 
 | 接口 | 请求 | 行为与限制 | 引入阶段 |
 | --- | --- | --- | --- |
 | GET `/api/state` | 无请求体 | 原始状态快照，只读 | D1 |
 | POST `/api/move` | `{"direction":"up"}` | up/down/left/right；running 时拒绝；合法时移动一格、steps+1 | D3 |
 | POST `/api/reset` | `{}` | 任意模式恢复初始场景，scene_id+1，清空事件、日志、历史和计数 | D3 |
-| POST `/api/start` | `{}` | 选目标与计划，不立即移动或拍照；有可达工作则 running；无剩余工作则 complete；有工作但全部不可达则 paused；已经 running 时重复调用不产生第二次启动或重复日志 | D4 |
-| POST `/api/pause` | `{}` | running 改 paused；其他模式保持原值；重复调用不重复添加日志 | D4 |
+| POST `/api/start` | `{}` | 按第 4.1 节配置开始或继续本轮，不移动或拍照；当前顺序目标可达则 running，否则 paused；返程结束才 complete；停靠期限未到则继续停靠；重复 start 不重抽火情 | D4 |
+| POST `/api/pause` | `{}` | 取消自动巡检意图，包括受阻等待；running 改 paused，其他模式保持原值；重复调用不重复添加日志 | D4 |
 | POST `/api/step` | `{}` | 仅 running；执行一次下述自动转换；非 running 返回 400 | D4 |
 
-手动移动不自动把设备标为 checked，也不发拍照事件；自动 step 才处理到达任务。手动移动后重新计算已有待办计划；mode 保持 idle 或 paused；若此前 complete，移动成功后进入 paused。失败移动不改变坐标、步数、轨迹或其他状态。
+手动移动不自动把设备标为 checked，也不发拍照事件；自动 step 才处理到达任务。手动移动后重新计算已有待办计划；mode 保持 idle 或 paused；若此前 complete，移动成功后进入 paused。成功手动移动取消受阻等待的自动恢复意图；失败移动不改变坐标、步数、轨迹或其他状态。
 
-一次自动 step 先验证/重算计划；有路则最多前进一格，成功位移才 steps+1。若本次到达目标（或调用开始时已在目标格），立即完成该目标的一次检查/观察，并计算下一计划，但不再移动第二格或处理第二个目标。无位移的检查、观察、完成或安全暂停均不增加 steps。D5 起，火情观察把 observed 置 true 并发事件；设备检查把 checked 置 true，fault=true 时发设备事件。
+一次自动 step 先验证/重算计划；有路则最多前进一格，成功位移才 steps+1。若本次到达目标（或调用开始时已在目标格），立即完成该目标的一次检查/观察，并计算下一计划，但不再移动第二格或处理另一坐标的目标；起火检查点在同一安全观察步骤完成该点检查，规则见下文。无位移的检查、观察、完成或安全暂停均不增加 steps。D5 起，火情观察把 observed 置 true 并发事件；设备检查把 checked 置 true，fault=true 时发设备事件。
+
+自动火情规则见第 4.1 节。每次抽取对可用检查点按 `(y,x)` 排序独立判断 `random.random() < fire_probability / 100`，可能 0 至 4 处起火。候选排除墙、障碍、机器人和已有火点，不覆盖已有火情。抽取在锁内执行，不移动、检查、观察或发拍照事件，不增加 replans；重复 start、暂停继续和刷新不重抽。
+
+火情只发生在检查点。自动 step 在安全四邻格观察火情时，同时完成该坐标尚未 checked 的检查点（checked=true），避免之后尝试进入火格；若该点 fault=true，保留一次设备异常事件，与火情事件共享递增编号，火情事件在前。已经 checked 的检查点再次起火只显示火情标记，留待下一轮按顺序观察，本轮不倒退，也不重复设备事件。此步不处理另一检查点、不额外移动。前端生成 PNG 并成功上报后继续巡检，不等待人工确认；无路、请求失败或 PNG 失败仍按既有规则停止并反馈。人工确认始终不会清火或移动机器人。
+
+## 4.1. 周期巡检、停靠与归档（2026-11-09 补充）
+
+新增必填 `patrol`，包含 config、round_id、phase、depart_at、auto_requested、history、deferred_fire_ids。初始 round_id=0、phase=ready、depart_at=null、auto_requested=false、两个列表为空。
+
+- config：mode=single/cycle；rounds 为 1–20 整数（single 必须 1）；fire_rule=off/first_start/per_round；fire_probability 为 0–100 整数；rest_seconds 为 0–60 整数。默认 cycle、5、per_round、25、6；前端切换周期时预设 5 轮、每轮独立抽取、25%、停靠 6 秒。
+- POST `/api/patrol/config` 必须提交完整五字段，只允许首次 start 前配置。类型/范围/多余字段错误均 400，状态不变。
+- phase=ready/active/resting/finished。首次 start 建立第 1 轮；first_start 只首轮抽取，per_round 每轮抽取，off 不自动抽取。手动随机火情按钮仍仅新增一个可用检查点火情。
+- 每轮实际返程结束时保存独立 history：round_id、该轮 steps 增量、end_robot、devices、fires、event_ids 深复制。后续移动/编辑不回写历史。已观察火情数按该轮 event_ids 对应的火情事件统计，不因返程前手动清火而漏计；有拍照事件的案件按该事件所属的已归档轮次标注，尚未返程不提前标为归档。归档不等于人工确认或灭火。
+- POST `/api/patrol/next` 请求严格为 `{ "scene_id": 1, "round_id": 1 }`，表示接续该已完成轮次。必须当前场景/轮号匹配、机器人在 START、检查完成、保留自动意图、有下一轮且无 photo_pending 案件。无效请求 400 不变更；已经切换的上一轮请求幂等回读，不重复切换。
+- 换轮保留真实位置、累计 steps/trail/replans、墙/障碍/故障、事件、案件和本页 PNG；重置 checked，清除已观察的模拟火点，保留迟到且未观察的火点；独立抽取下一轮火情。在 START 进入 resting，depart_at 为 UTC 毫秒截止时刻；默认停靠 **10 秒**，火点在停靠期间即可见。
+- 前端串行队列在照片成功并上报后调用 next，停靠到期调用 POST `/api/patrol/depart`，严格请求 `{ "scene_id": 1, "round_id": 2 }`。后端在同一锁内确认场景、轮号、resting 和自动意图；其他页面已经暂停、重置或出发时返回 400，不能被旧计时器重新启动。期限未到仍保持停靠，期限到后才开始本轮；无后端计时器。手动继续仍调用 start，沿用火情与原停靠期限。倍速不缩短停靠时间。最后一轮返程后停止，不抽取不存在的下一轮。
+- 已观察火点归档清除不会将案件伪改为 cleared/acknowledged；旧轮照片仍可确认，按唯一场景/事件/火情 ID 关联，不影响新轮。界面标明归档轮次。
+- reset 清除全部轮次、历史、事件、案件和计数，恢复默认配置。历史只在当前服务进程内；PNG 只保留当前页面，重载不声称恢复原图。
 
 ## 5. 地图编辑、故障和安全重规划
 
 | 接口 | 请求 | 成功行为 | 引入阶段 |
 | --- | --- | --- | --- |
-| POST `/api/fire` | `{"x":5,"y":4}` | 同格有火则移除；否则添加一个 observed=false 的新火点并立即记报警日志 | D5 |
-| POST `/api/random-fire` | `{}` | 从当前合法新增火点格中等概率选一个并执行添加；无合法格返回 400 | D5 |
+| POST `/api/fire` | `{"x":3,"y":2}` | 同格有火则移除；否则仅允许在可用检查点添加 observed=false 新火点并记火情日志；空地返回 400 | D5 |
+| POST `/api/random-fire` | `{}` | 从当前可用检查点中等概率选一个并新增火情；一次只新增一处，不移除已有火点；无候选返回 400 | D5 |
 | POST `/api/obstacle` | `{"x":5,"y":4}` | 切换该格动态障碍；固定墙不能编辑 | D6 |
 | POST `/api/fault` | `{"device_id":"D1"}` | 切换尚未 checked 设备的 fault；不存在或已 checked 的设备返回 400 | D6 |
 
-添加火点或障碍不得占用固定墙、现有另一类阻挡物、机器人或任何设备；移除只针对原有同类对象。新增火点不要求所有剩余任务仍可达；统一采用“允许合法编辑，无法安全继续时暂停”的策略，不偷偷穿火格。场景内的 START 在机器人离开后也是普通可编辑格，reset 仍恢复干净初始场景。
+新增火点只能占用设备检查点，且不得占用墙、障碍、机器人或现有火点；新增动态障碍仍不得占用墙、火点、机器人或任何设备。移除只针对原有同类对象。新增火点不要求所有剩余任务仍可达；统一采用“允许合法编辑，无法安全继续时暂停”的策略，不偷偷穿火格。场景内的 START 在机器人离开后可添加障碍，但它不是检查点，不可添加火情，reset 仍恢复干净初始场景。
 
-成功火点/障碍编辑立即在当前 robot 位置重新选目标和路径，包括暂停时；不移动机器人。原 mode=running 且能继续时保持 running；无法继续则 paused；没有剩余任务则 complete。原 mode=complete 而编辑产生新待办时进入 paused，须用户 start；idle/paused 中存在待办时保持原模式。故障切换不影响通行和目标顺序。所有已存在的火点仍禁行；人工确认不能调用移除逻辑。
+成功火点/障碍编辑立即从当前位置重算当前顺序目标，不移动、不增加步数、不重新抽取自动火情。有自动意图时，当前点或返程可达则 running，否则 paused；停靠期间保持 paused 和原截止时刻。没有自动意图时保持 idle/paused。清障不能跳号，火情不改变检查点顺序。故障切换不影响通行和顺序。人工确认不清火。
+
+明确 pause、成功手动移动和 reset 取消自动意图；最终轮 complete 取消自动意图，中间轮 complete 保留意图以接续换轮。手动移动后的开始沿用本轮及原抽取结果。
 
 ## 6. 前端调度、事件与 PNG
 
 C4 起只有一个自动循环：等待本次 `/api/step` 返回，并完成权威状态刷新和绘制，才安排下一次延迟；请求或绘制失败则停止循环并反馈。所有变更请求通过同一串行队列，避免编辑、step、reset 并发乱序。快速连点 start 不产生两个循环。
+
+受阻等待期间保留当前页自动调度，每秒只 GET 查询一次，不反复发送 step；后端编辑恢复 running 后，才按当前倍速继续逐步巡检。编辑后的计划替换旧定时回调，不产生第二条循环。暂停/重置取消等待；页面刷新、场景变化、请求或 PNG 失败停止本页自动调度，须用户点击开始接续。界面持续列出受阻目标与等待原因，手动移动需先暂停。
 
 C5 倍速仅在浏览器本地：0.5×/1×/2×/4× 对应下一次步进延迟 800/400/200/100ms；1× 默认。允许当前等待结束后采用新速度，也可取消等待后重新安排；不能额外发送一次 step。不增加速度 API，不改 BFS 或碰撞逻辑。
 
@@ -148,7 +172,7 @@ C6 使用后端真实状态绘制场景 Canvas 后生成 `image/png`。observed 
 
 C10 按 `(scene_id,event_id)` 管理图片和上报状态。先成功生成 PNG、展示照片和下载入口，再调用 `/api/photo/complete`。接口暂时失败时重试同一事件和同一份 PNG，不重复生成不同证据。火点已清除则显示案件终态，不再自动上报。设备异常图片照常生成和下载，不调用火情完成或确认接口。无需上传图片、访问摄像头或保存图片到服务端。
 
-指针坐标按 Canvas 的 `getBoundingClientRect()` 比例换算至内部分辨率，再换算格子；边界外拒绝，不截断成错误格。键盘方向键/WASD 与按钮使用相同移动接口；输入控件聚焦或回放时不触发移动。警报同时有文字/图形，声音为可选辅助。
+指针坐标按 Canvas 的 `getBoundingClientRect()` 比例换算至内部分辨率，再换算格子；边界外拒绝，不截断成错误格。键盘方向键/WASD 与按钮使用相同移动接口；输入控件聚焦或回放时不触发移动。火情保留地图标记与普通状态文字，不发机器人报警或声音，不因此改变巡检顺序。
 
 ## 7. D8 轨迹与 C8 回放
 
@@ -184,12 +208,12 @@ replans 在同一机器人位置比较编辑前后 `(target_kind,target_id,path)
 D10 合并后增加 incidents 数组，按火情创建顺序排列；一个火情一条案件。字段 id 与 fire_id 相等，坐标固定，photo_event_id 在发事件前为 null，之后为该火情唯一事件 ID。清除火点也保留案件至 reset；不要求跨进程/场景持久化。
 
 ```json
-{"incidents":[{"id":"F1","fire_id":"F1","x":5,"y":4,"status":"photographed","photo_event_id":7}]}
+{"incidents":[{"id":"F1","fire_id":"F1","x":3,"y":2,"status":"photographed","photo_event_id":7}]}
 ```
 
 | 状态 | 进入条件 |
 | --- | --- |
-| alerted | 火点添加成功，立即报警 |
+| alerted | 火点添加成功，显示火情标记与普通提示 |
 | photo_pending | 到达安全四邻格，observed=true，生成一次 photo_required |
 | photographed | 前端 PNG 生成并展示后，完成接口成功 |
 | acknowledged | 用户确认已查看照片，确认接口成功；火点仍在、仍禁行 |
@@ -214,14 +238,14 @@ D10 合并后增加 incidents 数组，按火情创建顺序排列；一个火�
 | 01 | D1 / DSH | server.py 基础服务与完整基础状态 | C0 |
 | 02 | C1 / Codex | index.html、#map、可访问控件、照片/日志/升级预留区 | C0 |
 | 03 | D2 / DSH | Python BFS、最短路与无路测试 | D1 |
-| 04 | C2 / Codex | 桌面布局、响应式、可辨认警报 | C1 |
+| 04 | C2 / Codex | 桌面布局、响应式、可辨认火情提示 | C1 |
 | 05 | D3 / DSH | 手动移动与 reset | D2 |
 | 06 | C3 / Codex | Canvas 联调真实基础状态 | C1、C2、D1 |
 | 07 | D4 / DSH | start/pause/step 与设备巡检 | D2、D3 |
 | 08 | C4 / Codex | 控件、键盘、串行循环、旧回调失效 | C3、D3、D4 |
 | 09 | C5 / Codex | 四档本地倍速 | C4 |
-| 10 | D5 / DSH | 火情 toggle、随机火点、优先规划、观察事件 | D4 |
-| 11 | C6 / Codex | 火情编辑、警报、仿真 PNG | D5、C3 |
+| 10 | D5 / DSH | 火情 toggle、随机火点、顺序规划、观察事件 | D4 |
+| 11 | C6 / Codex | 火情编辑、提示、仿真 PNG | D5、C3 |
 | 12 | D6 / DSH | 障碍、故障与重规划 | D5 |
 | 13 | C7 / Codex | 地图编辑、异常按钮、真实日志 | D6、C6 |
 | 14 | D8 / DSH | trail 与截断语义 | D3、D4 |
@@ -240,7 +264,7 @@ D8/D9/D10 合并前，前端容忍 trail/metrics/incidents 缺失并显示“未
 C0 检查合同完整性、JSON 示例语法、阶段对应和差异格式，仅提交两份 Markdown；不宣称功能、CI、Docker 已验证。后续阶段按实际改动运行适当测试，至少覆盖：
 
 - D2/D3：BFS 最短性、四邻接、无路与禁行；非法方向、类型、越界、running 手动移动失败均 400 且状态不变；reset 恢复固定场景并增加 scene_id。
-- D4/D5/D6：每次最多一格、到达检查、火情优先、安全邻格、无法接近时暂停、观察后火格仍禁行、每目标事件一次、移除与重规划、非法编辑不变更状态。
+- D4/D5/D6：每次最多一格、到达检查、固定顺序、安全邻格、当前点受阻等待、返程受阻不结束、清障恢复且主动暂停不恢复、观察后火格仍禁行、每目标事件一次、移除与重规划、非法编辑不变更状态。
 - C4/C5：快速 start/pause/reset、慢响应、切换速度、请求失败，证明无重叠 step 和旧回调重启；延迟在上次请求及绘制完成后计算。
 - D8/C8：手动和自动真实位移才写轨迹、1000 点截断、reset；回放前后 robot/steps 相等，回放不调用移动接口，外部变化退出，截图没有虚影。
 - D9/C9：GET 和刷新不增加计数；有/无实际计划变化的地图编辑分别计数；火点 observed 指标不冒充 PNG 成功。

@@ -16,6 +16,15 @@ import urllib.error
 import urllib.request
 
 from server import WALLS, World, create_server
+from unittest.mock import patch as random_patch
+
+
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
 
 WALL_SET = {tuple(cell) for cell in WALLS}
 DEVICE_CELLS = {(3, 2), (14, 2), (3, 9), (14, 9)}
@@ -89,7 +98,7 @@ class WorldObstacleReplanTests(unittest.TestCase):
         self.assertNotIn(list(next_cell), state["path"])
         self.assertNotIn(list(next_cell), [list(cell) for cell in state["path"]])
 
-    def test_blocking_all_tasks_pauses_then_removal_keeps_paused(self):
+    def test_blocking_all_tasks_waits_then_removal_resumes(self):
         self.world.start()
         for x, y in ((2, 1), (1, 2), (1, 0), (0, 1)):
             self.world.obstacle(x, y)
@@ -101,7 +110,9 @@ class WorldObstacleReplanTests(unittest.TestCase):
 
         self.world.obstacle(2, 1)
         state = self.world.snapshot()
-        self.assertEqual(state["mode"], "paused")
+        self.assertEqual(state["mode"], "running")
+        self.assertFalse(state["navigation"]["waiting"])
+        self.assertEqual(state["steps"], 0)
         self.assertEqual(state["target"], "D1")
         self.assertTrue(state["path"])
         self.world.start()
@@ -138,7 +149,8 @@ class WorldObstacleReplanTests(unittest.TestCase):
 
     def test_obstacle_changes_fire_neighbor_choice(self):
         self.world.robot = [4, 4]
-        self.world.fire(5, 3)
+        self.world.devices[0].update(x=5, y=3)  # Custom checkpoint for neighbor tie-break.
+        self.assertTrue(self.world.fire(5, 3)[0])
         state = self.world.start()[2]
         self.assertEqual(state["target"], "F1")
         self.assertEqual(state["path"][-1], [4, 3])
@@ -348,12 +360,12 @@ class ObstacleFaultHttpTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["state"]["obstacles"], [])
 
     def test_obstacle_invalid_payloads(self):
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         cases = ({}, {"x": 2}, {"y": 2}, {"x": 2, "y": 2, "z": 1},
                  {"x": True, "y": 2}, {"x": 2.0, "y": 2}, {"x": "2", "y": 2},
                  {"x": -1, "y": 2}, {"x": 18, "y": 2}, {"x": 2, "y": 12},
                  {"x": 6, "y": 2}, {"x": 1, "y": 1}, {"x": 3, "y": 2},
-                 {"x": 5, "y": 4})
+                 {"x": 3, "y": 2})
         for payload in cases:
             status, _, body = self.post_json("/api/obstacle", payload)
             self.assertEqual(status, 400, payload)

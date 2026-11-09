@@ -3,7 +3,7 @@
 覆盖合同第 7 节与 D8 任务单：
 - 初始 [START]、仅真实位移追加、往返保留、失败/无位移/编辑/GET 不追加。
 - 999/1000/1001 边界、丢弃最旧点、截断后持续 true、reset 恢复。
-- 快照深隔离、并发一致性、完整巡检 32 步对应 33 点、真实 HTTP 字段。
+- 快照深隔离、并发一致性、完整巡检 48 步对应 49 点、真实 HTTP 字段。
 """
 
 import json
@@ -13,6 +13,15 @@ import urllib.error
 import urllib.request
 
 from server import World, create_server
+from unittest.mock import patch as random_patch
+
+
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
 
 
 class WorldTrailTests(unittest.TestCase):
@@ -72,9 +81,9 @@ class WorldTrailTests(unittest.TestCase):
             self.assertEqual(abs(first[0] - second[0]) + abs(first[1] - second[1]), 1)
 
     def test_zero_step_observation_does_not_append(self):
-        self.world.robot = [5, 6]
+        self.world.robot = [3, 3]
         before_len = len(self.world.snapshot()["trail"])
-        self.world.fire(5, 5)
+        self.world.fire(3, 2)
         self.world.start()
         state = self.world.step()[2]
         self.assertTrue(state["fires"][0]["observed"])
@@ -94,7 +103,7 @@ class WorldTrailTests(unittest.TestCase):
 
     def test_edits_and_get_do_not_append(self):
         before = self.world.snapshot()["trail"]
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         self.world.obstacle(2, 2)
         self.world.fault("D1")
         self.world.snapshot()
@@ -155,7 +164,7 @@ class WorldTrailTests(unittest.TestCase):
         state = self.world.snapshot()
         self.assertEqual(state["trail"], [[1, 1], [1, 2]])
 
-    def test_full_patrol_has_33_points_and_32_steps(self):
+    def test_full_patrol_has_73_points_and_48_steps(self):
         self.world.start()
         guard = 0
         while self.world.snapshot()["mode"] == "running" and guard < 500:
@@ -163,8 +172,8 @@ class WorldTrailTests(unittest.TestCase):
             guard += 1
         state = self.world.snapshot()
         self.assertEqual(state["mode"], "complete")
-        self.assertEqual(state["steps"], 32)
-        self.assertEqual(len(state["trail"]), 33)
+        self.assertEqual(state["steps"], 48)
+        self.assertEqual(len(state["trail"]), 49)
         self.assertFalse(state["trail_truncated"])
         self.assertEqual(state["trail"][0], [1, 1])
         self.assertEqual(state["trail"][-1], state["robot"])

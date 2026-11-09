@@ -6,6 +6,15 @@ import threading
 import unittest
 from unittest.mock import patch
 from server import World, create_server
+from unittest.mock import patch as random_patch
+
+
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
 
 
 class StaticResourceTests(unittest.TestCase):

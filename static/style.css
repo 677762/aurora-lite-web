@@ -485,3 +485,15 @@ body > footer {
 
 .replay-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 #replaySeek { display: block; width: 100%; min-height: 44px; accent-color: var(--accent); }
+
+/* Case actions remain in normal flow at every supported viewport. */
+.incident-state { min-width: 0; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.incident-state:last-child { border-bottom: 0; padding-bottom: 0; }
+.incident-state strong { display: block; }
+.incident-state button { width: 100%; white-space: normal; }
+
+#patrolConfig { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#patrolConfig input, #patrolConfig select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 8px; color: var(--text); background: var(--surface-inset); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+#roundHistory { max-height: 360px; overflow: auto; }
+.round-result { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.round-result p { margin: 6px 0 0; }

@@ -15,8 +15,20 @@ import urllib.error
 import urllib.request
 
 from server import DEVICES, START, WALLS, World, create_server
+from unittest.mock import patch as random_patch
+
+
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
 
 EXPECTED_STATE = {
+    "patrol": {"config": {"mode": "cycle", "rounds": 5, "fire_rule": "per_round", "fire_probability": 25, "rest_seconds": 6},
+               "round_id": 0, "phase": "ready", "depart_at": None, "auto_requested": False, "history": [], "deferred_fire_ids": []},
+    "navigation": {"waiting": False, "trapped": False, "blocked": []},
     "scene_id": 1,
     "width": 18,
     "height": 12,
@@ -29,9 +41,9 @@ EXPECTED_STATE = {
     "steps": 0,
     "devices": [
         {"id": "D1", "name": "设备1", "x": 3, "y": 2, "fault": False, "checked": False},
-        {"id": "D2", "name": "设备2", "x": 14, "y": 2, "fault": False, "checked": False},
-        {"id": "D3", "name": "设备3", "x": 3, "y": 9, "fault": False, "checked": False},
-        {"id": "D4", "name": "设备4", "x": 14, "y": 9, "fault": False, "checked": False},
+        {"id": "D2", "name": "设备2", "x": 3, "y": 9, "fault": False, "checked": False},
+        {"id": "D3", "name": "设备3", "x": 14, "y": 9, "fault": False, "checked": False},
+        {"id": "D4", "name": "设备4", "x": 14, "y": 2, "fault": False, "checked": False},
     ],
     "target": None,
     "target_kind": None,

@@ -14,6 +14,15 @@ import urllib.error
 import urllib.request
 
 from server import World, create_server
+from unittest.mock import patch as random_patch
+
+
+def setUpModule():
+    """Keep legacy scenarios deterministic; automatic fire is tested separately."""
+    no_spontaneous_fire = random_patch("server.random.random", return_value=1.0)
+    no_spontaneous_fire.start()
+    unittest.addModuleCleanup(no_spontaneous_fire.stop)
+
 
 
 def plan_signature(state):
@@ -59,8 +68,8 @@ class MetricsInitialTests(unittest.TestCase):
         self.assertFalse(self.world.move("right")[0])
         self.assertEqual(self.world.snapshot()["metrics"], before)
 
-        self.world.robot = [5, 6]
-        self.world.fire(5, 5)
+        self.world.robot = [3, 3]
+        self.world.fire(3, 2)
         self.world.start()
         self.world.step()
         state = self.world.snapshot()
@@ -103,12 +112,12 @@ class MetricsFireTests(unittest.TestCase):
         self.world = World()
 
     def test_fire_counts_follow_current_fires(self):
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         metrics = self.world.snapshot()["metrics"]
         self.assertEqual(metrics["fires_active"], 1)
         self.assertEqual(metrics["fire_photos_requested"], 0)
 
-        self.world.robot = [5, 3]
+        self.world.robot = [3, 1]
         self.world.start()
         self.world.step()
         state = self.world.snapshot()
@@ -116,7 +125,7 @@ class MetricsFireTests(unittest.TestCase):
         self.assertEqual(state["metrics"]["fires_active"], 1)
         self.assertEqual(state["metrics"]["fire_photos_requested"], 1)
 
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         state = self.world.snapshot()
         self.assertEqual(state["fires"], [])
         self.assertEqual(state["metrics"]["fires_active"], 0)
@@ -141,16 +150,16 @@ class MetricsReplanTests(unittest.TestCase):
 
     def test_fire_add_and_remove_change_plan_once_each(self):
         self.assertEqual(self.metrics()["replans"], 0)
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         self.assertEqual(self.metrics()["replans"], 1)
 
-        self.world.fire(12, 10)  # 目标仍是 F1，计划未变
+        self.world.fire(14, 9)  # 目标仍是 F1，计划未变
         self.assertEqual(self.metrics()["replans"], 1)
 
-        self.world.fire(12, 10)  # 移除未使用的 F2，计划未变
+        self.world.fire(14, 9)  # 移除未使用的 F2，计划未变
         self.assertEqual(self.metrics()["replans"], 1)
 
-        self.world.fire(5, 4)  # 移除目标 F1，计划改变
+        self.world.fire(3, 2)  # 移除目标 F1，计划改变
         self.assertEqual(self.metrics()["replans"], 2)
 
     def test_obstacle_only_counts_when_plan_changes(self):
@@ -181,7 +190,7 @@ class MetricsReplanTests(unittest.TestCase):
     def test_running_edit_counts_once_not_per_bfs(self):
         self.world.start()
         before = self.world.snapshot()
-        self.world.fire(5, 4)
+        self.world.fire(3, 2)
         after = self.world.snapshot()
         self.assertNotEqual(plan_signature(before), plan_signature(after))
         self.assertEqual(after["metrics"]["replans"], 1)
@@ -189,8 +198,8 @@ class MetricsReplanTests(unittest.TestCase):
     def test_scripted_edits_match_plan_signature_changes(self):
         world = World()
         world.start()
-        sequence = [((5, 4), "fire"), ((7, 4), "obstacle"), ((5, 4), "fire"),
-                    ((7, 4), "obstacle"), ((12, 10), "fire"), ((12, 10), "fire")]
+        sequence = [((3, 2), "fire"), ((7, 4), "obstacle"), ((3, 2), "fire"),
+                    ((7, 4), "obstacle"), ((14, 9), "fire"), ((14, 9), "fire")]
         expected = 0
         for (x, y), kind in sequence:
             before = plan_signature(world.snapshot())
@@ -238,7 +247,7 @@ class MetricsResetTests(unittest.TestCase):
         world = World()
         lock = world._lock
         world.move("right")
-        world.fire(5, 4)
+        world.fire(3, 2)
         world.obstacle(2, 2)
         world.fault("D1")
         self.assertGreater(world.snapshot()["metrics"]["steps"], 0)
@@ -349,7 +358,7 @@ class MetricsHttpTests(unittest.TestCase):
                 ("/api/move", {"direction": "right"}),
                 ("/api/start", {}),
                 ("/api/fault", {"device_id": "D2"}),
-                ("/api/fire", {"x": 5, "y": 4}),
+                ("/api/fire", {"x": 3, "y": 2}),
                 ("/api/obstacle", {"x": 10, "y": 5}),
                 ("/api/reset", {})):
             status, _, body = self.post_json(path, payload)
@@ -374,9 +383,9 @@ class MetricsHttpTests(unittest.TestCase):
             self.post_json("/api/step", {})
             guard += 1
         state = self.world.snapshot()
-        self.assertEqual(state["steps"], 32)
-        self.assertEqual(len(state["trail"]), 33)
-        self.assertEqual(state["metrics"]["steps"], 32)
+        self.assertEqual(state["steps"], 48)
+        self.assertEqual(len(state["trail"]), 49)
+        self.assertEqual(state["metrics"]["steps"], 48)
         self.assertEqual(state["metrics"]["devices_checked"], 4)
         self.assertEqual(state["metrics"]["completion_pct"], 100)
         self.assertEqual(state["metrics"]["replans"], 0)

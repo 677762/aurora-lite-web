@@ -29,11 +29,10 @@
       <noscript><p>请启用 JavaScript 以读取状态和显示地图。</p></noscript>
       <fieldset id="fireControls" class="fire-tools" disabled aria-describedby="mapHint">
         <legend>地图操作</legend>
-        <button type="button" id="toolFire" aria-pressed="false">放置或清除火情</button>
+        <button type="button" id="toolFire" aria-pressed="false">检查点火情：放置或清除</button>
         <button type="button" id="toolWall" aria-pressed="false" disabled>添加或移除障碍</button>
-        <button type="button" id="randomFire" class="danger">随机火情</button>
+        <button type="button" id="randomFire" class="danger">随机检查点起火</button>
       </fieldset>
-      <p id="fireAlert" class="fire-alert" role="alert" hidden>火情报警：火点所在格禁止通行。机器人只能在安全相邻格观察。</p>
       <canvas id="map" width="720" height="480" aria-label="18 列 12 行二维巡检地图" aria-describedby="mapHint mapDescription">
         巡检地图使用 Canvas 显示。机器人坐标及设备状态也会以文字展示。
       </canvas>
@@ -52,6 +51,18 @@
           <p>运行状态：<strong id="mode">未接入</strong></p>
         </div>
         <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
+        <fieldset id="patrolConfig" disabled>
+          <legend>巡检与事件规则</legend>
+          <label for="patrolMode">巡检模式</label>
+          <select id="patrolMode"><option value="single">单轮巡检</option><option value="cycle" selected>周期巡检</option></select>
+          <label for="patrolRounds">总轮数（1–20）</label><input id="patrolRounds" type="number" min="1" max="20" step="1" value="5">
+          <label for="fireRule">自动火情规则</label>
+          <select id="fireRule"><option value="first_start">仅首次启动抽取</option><option value="per_round" selected>每轮独立抽取</option><option value="off">关闭自动火情</option></select>
+          <label for="fireProbability">每个可用检查点起火概率（%）</label><input id="fireProbability" type="number" min="0" max="100" step="1" value="25">
+          <label for="restSeconds">轮间停靠（秒）</label><input id="restSeconds" type="number" min="0" max="60" step="1" value="6">
+          <p class="hint">周期模式默认 5 轮、每点 25%、停靠 6 秒。回到起点后准备下一轮火情，停靠结束再出发；暂停继续不重抽。启动后配置锁定，重置后可修改。</p>
+        </fieldset>
+        <p id="patrolStatus" role="status">正在读取轮次…</p>
         <fieldset id="autoControls" disabled aria-describedby="notice">
           <legend>自动巡检</legend>
           <div class="row">
@@ -85,9 +96,14 @@
         </div>
       </section>
 
+      <section class="card" aria-labelledby="roundHistoryTitle">
+        <h2 id="roundHistoryTitle">每轮巡检结果</h2>
+        <div id="roundHistory"><p class="empty">尚无已完成轮次。</p></div>
+        <p class="hint">换轮保留记录；结果保存在当前服务进程内，重置或服务重启后清空。照片保存在当前页面，换轮保留，重载后需依靠已下载文件。</p>
+      </section>
+
       <section class="card" aria-labelledby="photosTitle">
         <h2 id="photosTitle">现场取证照片</h2>
-        <p class="hint">根据本页新收到的观察事件生成二维仿真 PNG，保存在当前页面，可下载。页面重载或场景重置会清空照片；历史事件不自动补拍。观察、生成 PNG 与人工确认是不同步骤。</p>
         <div id="photos" class="photos">
           <p class="empty">读取状态后等待新的观察事件。</p>
         </div>
@@ -138,14 +154,11 @@
 
       <section class="card" id="incidents" aria-labelledby="incidentsTitle">
         <h2 id="incidentsTitle">火情案件</h2>
-        <p class="empty">案件处置未接入。</p>
-        <p class="hint">生成 PNG 后才能上报拍照完成；人工确认与清除火点是不同操作。只有清除火点才解除该格的火情禁行。</p>
+        <div id="incidentList" aria-live="polite"><p class="empty">正在读取火情案件…</p></div>
+        <p class="hint">生成 PNG 后才能上报拍照完成；拍照后继续巡检，无需等待人工确认；人工确认与清除火点是不同操作。只有清除火点才解除该格的火情禁行。</p>
       </section>
     </aside>
   </main>
 
-  <footer>
-    <p>课程教学仿真：机器人、火情与取证照片均为软件模拟，不连接真实机器人、摄像头或消防设备。</p>
-  </footer>
 </body>
 </html>

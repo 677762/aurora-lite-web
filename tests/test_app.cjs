@@ -4,9 +4,9 @@ const assert = require('node:assert/strict');
 const { validateState, drawMap, createViewer } = require('../static/app.js');
 
 function state() {
-  return { scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+  return { patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
     walls: [[8, 2]], obstacles: [], fires: [], path: [], target: null, target_kind: null,
-    devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [], trail: [[1,1]], trail_truncated: false,
+    devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false,
     metrics: { steps: 0, devices_checked: 0, devices_total: 1, completion_pct: 0,
       fires_active: 0, fire_photos_requested: 0, replans: 0 } };
 }
@@ -66,7 +66,7 @@ test('reads only GET state and renders safe text, real counts and fire visibilit
   assert.equal(requests[0][1].method, undefined); assert.equal(requests[0][1].cache, 'no-store');
   assert.equal(doc.getElementById('steps').textContent, '7');
   assert.equal(doc.getElementById('checked').textContent, '1 / 1');
-  assert.equal(doc.getElementById('fireAlert').hidden, false);
+  assert.equal(doc.getElementById('fireCount').textContent, '1');
   const title = doc.getElementById('devices').children[0].children[0];
   assert.match(title.textContent, /<img/); assert.equal(title.innerHTML, undefined);
 });
