@@ -13,6 +13,7 @@ import contextlib
 import http.client
 import io
 import json
+from control_test_client import guard_headers, business_state
 import socket
 import subprocess
 import sys
@@ -124,6 +125,9 @@ class HttpApiTests(unittest.TestCase):
 
     def request(self, path, method="GET", body=None, content_type=None):
         request = urllib.request.Request(self.url(path), data=body, method=method)
+        if method == "POST":
+            for name, value in guard_headers(self.httpd).items():
+                request.add_header(name, value)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
@@ -167,18 +171,18 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         self.assertEqual(int(headers.get("Content-Length")), len(body))
         self.assertIn("设备1".encode("utf-8"), body)
-        self.assertEqual(json.loads(body), EXPECTED_STATE)
+        self.assertEqual(business_state(json.loads(body)), EXPECTED_STATE)
 
     def test_get_state_accepts_query_string(self):
         status, _, body = self.request("/api/state?ts=1")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), EXPECTED_STATE)
+        self.assertEqual(business_state(json.loads(body)), EXPECTED_STATE)
 
     def test_repeated_gets_do_not_change_state(self):
         for _ in range(5):
             status, _, body = self.request("/api/state")
             self.assertEqual(status, 200)
-            self.assertEqual(json.loads(body), EXPECTED_STATE)
+            self.assertEqual(business_state(json.loads(body)), EXPECTED_STATE)
         self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
 
     def test_concurrent_reads_are_stable(self):
@@ -202,7 +206,7 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(len(results), 16)
         for status, body in results:
             self.assertEqual(status, 200)
-            self.assertEqual(json.loads(body), EXPECTED_STATE)
+            self.assertEqual(business_state(json.loads(body)), EXPECTED_STATE)
         self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
 
     def test_unknown_paths_return_json_404(self):
@@ -301,16 +305,16 @@ class HttpApiTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("GET", "/api/state", body=b"{}",
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 200)
-            self.assertEqual(json.loads(first.read()), EXPECTED_STATE)
+            self.assertEqual(business_state(json.loads(first.read())), EXPECTED_STATE)
 
             # 同一连接再次请求：若上一次 body 未被消费，这里会读到错位响应。
             conn.request("GET", "/api/state")
             second = conn.getresponse()
             self.assertEqual(second.status, 200)
-            self.assertEqual(json.loads(second.read()), EXPECTED_STATE)
+            self.assertEqual(business_state(json.loads(second.read())), EXPECTED_STATE)
         finally:
             conn.close()
         self.assertEqual(self.world.snapshot(), EXPECTED_STATE)
@@ -319,7 +323,7 @@ class HttpApiTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("HEAD", "/api/state", body=b"{}",
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 200)
             self.assertEqual(first.read(), b"")
@@ -327,7 +331,7 @@ class HttpApiTests(unittest.TestCase):
             conn.request("GET", "/api/state")
             second = conn.getresponse()
             self.assertEqual(second.status, 200)
-            self.assertEqual(json.loads(second.read()), EXPECTED_STATE)
+            self.assertEqual(business_state(json.loads(second.read())), EXPECTED_STATE)
         finally:
             conn.close()
 
@@ -470,7 +474,7 @@ class HttpApiTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("BREW", "/api/state", body=b"x" * 65536,
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 405)
             self.assertEqual(json.loads(first.read())["ok"], False)
@@ -478,14 +482,14 @@ class HttpApiTests(unittest.TestCase):
             conn.request("GET", "/api/state")
             second = conn.getresponse()
             self.assertEqual(second.status, 200)
-            self.assertEqual(json.loads(second.read()), EXPECTED_STATE)
+            self.assertEqual(business_state(json.loads(second.read())), EXPECTED_STATE)
         finally:
             conn.close()
 
     def test_undefined_method_rejects_65537_byte_body(self):
         status, headers, body = self.custom_request(
             "BREW", "/api/state", body=b"x" * 65537,
-            headers={"Content-Type": "application/json"})
+            headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
         self.assertEqual(status, 413)
         self.assertIn("application/json", headers.get("Content-Type"))
         self.assertEqual(json.loads(body)["ok"], False)

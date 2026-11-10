@@ -27,7 +27,7 @@ Python `server.py` 中的 `World` 保存唯一权威状态；HTTP 层校验请�
 
 所有 API 使用同源 `/api/...`，JSON 编码为 UTF-8，响应 `Content-Type: application/json; charset=utf-8`，状态响应禁用缓存。GET 不修改状态、计数或日志。
 
-**GET `/api/state` 直接返回第 3 节的状态对象。** 这是读取接口的明确例外，兼容附件中的 `state = await api('/api/state')`。所有 POST 成功均返回 HTTP 200 的封装，新增 POST 也遵循此格式：
+**GET `/api/state` 直接返回第 3 节的状态对象。** 这是读取接口的明确例外，仍可使用 `state = await api('/api/state')` 读取（写请求须遵守第 2.1 节）。所有 POST 成功均返回 HTTP 200 的封装，新增 POST 也遵循此格式：
 
 ```json
 {"ok":true,"message":"操作成功","state":{"scene_id":1,"width":18,"height":12,"walls":[],"obstacles":[],"fires":[],"robot":[1,1],"mode":"idle","steps":0,"devices":[],"target":null,"target_kind":null,"path":[],"logs":[],"events":[]}}
@@ -46,10 +46,49 @@ Python `server.py` 中的 `World` 保存唯一权威状态；HTTP 层校验请�
 | 400 | JSON 语法错误、不是对象、缺字段、多余字段、类型错误、越界或业务非法操作 |
 | 404 | 未知 API 路径；开发阶段尚未实现的接口也不得伪造成功 |
 | 405 | 已实现的路径使用不支持的方法 |
+| 409 | 服务实例、场景、版本或控制权冲突；本次写操作未执行 |
+| 428 | 写请求缺少状态保护请求头；旧客户端须刷新或升级 |
 | 413 | 请求体超过 65536 字节，在解析和变更状态前拒绝 |
 | 500 | 未预期服务器错误；返回通用 message，详情仅记服务器诊断，不向浏览器暴露秘密 |
 
 POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值、浮点数或数字字符串；方向和 ID 区分大小写。验证失败不能改变 World（包括 logs、events、steps、trail、metrics、incidents）。成功操作生成的日志使用易读中文，日志按旧到新排列；前端可反向显示。HTTP 解析失败也不能先执行半个业务动作。
+
+### 2.1 多页面控制与过期命令保护
+
+本节是稳定性修复新增的 HTTP 协议要求，覆盖第 5 节所有 POST，**不是可选兼容模式**。JSON 业务参数保持不变，但前后端须同步升级；旧页面重新加载后才能操作，缺少保护头的旧脚本会收到 428。只读 GET/HEAD 不需要这些请求头。直接调用 Python World 的业务测试不经过 HTTP 控制层。
+
+GET 状态及 POST 成功 state 都新增必填 `control`：
+
+```json
+{"control":{"instance_id":"本次服务实例的唯一标识","revision":0,"owner_id":null}}
+```
+
+- instance_id：非空字符串，每次创建 HTTP 服务生成新的随机标识。服务重启后即使 scene_id 从 1 重用，旧请求也不能操作新服务。
+- revision：非负安全整数；新服务为 0，每个成功 POST 加 1（包括业务上幂等的成功操作）；reset 不清零。GET、失败请求、409/428 不递增。
+- owner_id：控制页面的标识字符串或 null。标识只用于防止多个页面相互干扰，不是身份认证、访问权限或安全令牌。部署仍限定可信教学环境。
+
+所有 POST 必须附带最近已成功读取/执行的状态对应请求头：
+
+| 请求头 | 值 |
+| --- | --- |
+| X-Aurora-Instance | state.control.instance_id |
+| X-Aurora-Scene | state.scene_id 的十进制整数文本 |
+| X-Aurora-Revision | state.control.revision 的十进制整数文本 |
+| X-Aurora-Client | 本页面生命周期内固定的独立随机 ID，1–80 个 ASCII 字母、数字、下划线或连字符；不同页面不能共享此 ID |
+
+HTTP 请求先验证正文及业务字段集合，再在 World 的同一把锁内核对实例、场景、版本和控制权，并执行业务变更、递增版本及生成快照。不得先执行再判断过期。版本保护使两个相同版本的并发命令最多成功一个。响应网络写入不持有 World 锁。
+
+单一控制策略：
+
+- `/api/start` 成功时占用控制权；另一页面不能 start、step、换轮、出发或编辑。`step/next/depart` 必须由已持有控制权的页面发出。
+- 原控制页面可串行编辑、上报照片及确认案件；其他页面显示只读提示，可刷新、看地图及回放。
+- 任意页面可以使用**当前**实例/场景/版本明确点击 pause 或 reset；成功后释放控制权，旧版本步进失效。另一页面需再次明确点击 start 才取得控制权，不自动抢占。
+- 控制权不按计时自动过期。关闭控制页面、重新加载页面或巡检完成后，如果其他页面要接管，先刷新当前状态并暂停，再开始。若暂停时又有一步完成导致 409，先展示最新状态，由用户重试，不悄悄暂停更新后的意图。
+- 自动巡检发现控制归属、服务实例、场景或不符合预期的轮次变化时停止本页调度。服务实例变化还要清除旧照片、历史基线、回放及旧按钮回调，即使 scene_id 相同。
+
+前端对 409/428 和普通写请求错误只读取权威状态，不自动重发原写操作。已发出的写请求超时不能视为失败或取消成功：保留串行队列等待其结果，暂停/重置不得越过该请求。只读 GET 则在 8 秒后通过 AbortController 取消，并用 Promise.race 结束等待（包含 JSON 读取），释放刷新按钮；超时后由用户显式重试，晚到结果不得覆盖新快照。恢复 GET 同样有超时。等待中手动暂停/重置使旧读取回调失效，但不能让旧场景动作被悄悄改为新场景动作。
+
+验收新增：所有写端点无保护头拒绝且状态不变；双页面并发 start 仅一个成功；旧场景/旧实例/重复版本命令拒绝且无移动；显式暂停可交接控制权；初始 GET、JSON 和恢复 GET 挂起均可超时释放；变更结果不明时不重复发送；使用真实 HTTP 服务连接两个前端控制器验证 reset 后旧页 step 不移动新场景。
 
 ## 3. 基础状态及类型（D1 起）
 
@@ -57,6 +96,7 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
 
 | 字段 | 类型与含义 |
 | --- | --- |
+| control | HTTP 控制元数据，必填；instance_id、revision、owner_id 见第 2.1 节 |
 | scene_id | 正整数；新 World 从 1 开始，仅成功 reset 加 1，其余请求不变 |
 | width / height | 整数，固定 18 / 12 |
 | walls / obstacles | 坐标对数组 `[[x,y],...]`，分别为固定墙和动态障碍；各自无重复 |
@@ -85,6 +125,7 @@ POST 要求 JSON 对象；空参数接口发送 `{}`。整数不接受布尔值�
 
 ```json
 {
+  "control":{"instance_id":"example-service","revision":0,"owner_id":null},
   "scene_id":1,"width":18,"height":12,
   "walls":[[6,2],[6,3],[6,4],[6,5],[11,1],[11,2],[11,3],[8,7],[9,7],[10,7],[11,7],[4,8],[4,9],[4,10],[15,5],[15,6],[15,7],[15,8]],
   "obstacles":[],"fires":[],"robot":[1,1],"mode":"idle","steps":0,
@@ -131,12 +172,12 @@ complete 表示本轮全部检查点已按顺序巡检且实际回到 START；�
 
 新增必填 `patrol`，包含 config、round_id、phase、depart_at、auto_requested、history、deferred_fire_ids。初始 round_id=0、phase=ready、depart_at=null、auto_requested=false、两个列表为空。
 
-- config：mode=single/cycle；rounds 为 1–20 整数（single 必须 1）；fire_rule=off/first_start/per_round；fire_probability 为 0–100 整数；rest_seconds 为 0–60 整数。默认 cycle、5、per_round、25、6；前端切换周期时预设 5 轮、每轮独立抽取、25%、停靠 6 秒。
+- config：mode=single/cycle；rounds 为 1–20 整数（single 必须 1）；fire_rule=off/first_start/per_round；fire_probability 为 0–100 整数；rest_seconds 为 0–60 整数。默认 cycle、5、per_round、25、6；前端切换周期时预设 5 轮和每轮独立抽取；概率与停靠输入保留，首次载入或重置默认 25%、6 秒。
 - POST `/api/patrol/config` 必须提交完整五字段，只允许首次 start 前配置。类型/范围/多余字段错误均 400，状态不变。
 - phase=ready/active/resting/finished。首次 start 建立第 1 轮；first_start 只首轮抽取，per_round 每轮抽取，off 不自动抽取。手动随机火情按钮仍仅新增一个可用检查点火情。
 - 每轮实际返程结束时保存独立 history：round_id、该轮 steps 增量、end_robot、devices、fires、event_ids 深复制。后续移动/编辑不回写历史。已观察火情数按该轮 event_ids 对应的火情事件统计，不因返程前手动清火而漏计；有拍照事件的案件按该事件所属的已归档轮次标注，尚未返程不提前标为归档。归档不等于人工确认或灭火。
 - POST `/api/patrol/next` 请求严格为 `{ "scene_id": 1, "round_id": 1 }`，表示接续该已完成轮次。必须当前场景/轮号匹配、机器人在 START、检查完成、保留自动意图、有下一轮且无 photo_pending 案件。无效请求 400 不变更；已经切换的上一轮请求幂等回读，不重复切换。
-- 换轮保留真实位置、累计 steps/trail/replans、墙/障碍/故障、事件、案件和本页 PNG；重置 checked，清除已观察的模拟火点，保留迟到且未观察的火点；独立抽取下一轮火情。在 START 进入 resting，depart_at 为 UTC 毫秒截止时刻；默认停靠 **10 秒**，火点在停靠期间即可见。
+- 换轮保留真实位置、累计 steps/trail/replans、墙/障碍/故障、事件、案件和本页 PNG；重置 checked，清除已观察的模拟火点，保留迟到且未观察的火点；独立抽取下一轮火情。在 START 进入 resting，depart_at 为 UTC 毫秒截止时刻；默认停靠 **6 秒**，火点在停靠期间即可见。
 - 前端串行队列在照片成功并上报后调用 next，停靠到期调用 POST `/api/patrol/depart`，严格请求 `{ "scene_id": 1, "round_id": 2 }`。后端在同一锁内确认场景、轮号、resting 和自动意图；其他页面已经暂停、重置或出发时返回 400，不能被旧计时器重新启动。期限未到仍保持停靠，期限到后才开始本轮；无后端计时器。手动继续仍调用 start，沿用火情与原停靠期限。倍速不缩短停靠时间。最后一轮返程后停止，不抽取不存在的下一轮。
 - 已观察火点归档清除不会将案件伪改为 cleared/acknowledged；旧轮照片仍可确认，按唯一场景/事件/火情 ID 关联，不影响新轮。界面标明归档轮次。
 - reset 清除全部轮次、历史、事件、案件和计数，恢复默认配置。历史只在当前服务进程内；PNG 只保留当前页面，重载不声称恢复原图。

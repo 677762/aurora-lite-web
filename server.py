@@ -33,6 +33,7 @@ import random
 import select
 import sys
 import traceback
+from uuid import uuid4
 
 WIDTH = 18
 HEIGHT = 12
@@ -76,6 +77,24 @@ IMPLEMENTED_PATHS = frozenset({
     "/api/obstacle", "/api/fault",
     "/api/photo/complete", "/api/fire/ack",
 })
+
+# One dispatch table ensures every HTTP mutation passes the same atomic guards.
+POST_ACTIONS = {
+    "/api/move": ("move", {"direction"}),
+    "/api/reset": ("reset", set()),
+    "/api/start": ("start", set()),
+    "/api/pause": ("pause", set()),
+    "/api/step": ("step", set()),
+    "/api/fire": ("fire", {"x", "y"}),
+    "/api/random-fire": ("random_fire", set()),
+    "/api/obstacle": ("obstacle", {"x", "y"}),
+    "/api/fault": ("fault", {"device_id"}),
+    "/api/photo/complete": ("photo_complete", {"scene_id", "event_id"}),
+    "/api/fire/ack": ("fire_ack", {"scene_id", "fire_id"}),
+    "/api/patrol/config": ("configure_patrol", {"mode", "rounds", "fire_rule", "fire_probability", "rest_seconds"}),
+    "/api/patrol/next": ("next_round", {"scene_id", "round_id"}),
+    "/api/patrol/depart": ("depart", {"scene_id", "round_id"}),
+}
 
 COMPLETE_MESSAGE = "本轮已按顺序巡检并返回初始位置；已过点的新火情留待下一轮。"
 MAX_TRAIL_POINTS = 1000  # D8：轨迹最多保留最新 1000 个位置
@@ -935,7 +954,53 @@ class AuroraServer(ThreadingHTTPServer):
 
     def __init__(self, server_address, handler_class, world: World) -> None:
         self.world = world
+        self.instance_id = uuid4().hex
+        self.revision = 0
+        self.owner_id = None
         super().__init__(server_address, handler_class)
+
+    def _control_snapshot(self, state):
+        return {**state, "control": {"instance_id": self.instance_id,
+                "revision": self.revision, "owner_id": self.owner_id}}
+
+    def snapshot(self):
+        with self.world._lock:
+            return self._control_snapshot(self.world.snapshot())
+
+    def execute(self, path, payload, headers):
+        """Validate the observed state and controller in the same lock as mutation.
+
+        Client IDs coordinate pages, not authentication. Missing legacy guards fail
+        closed; silently allowing them would let old pages bypass the protection.
+        """
+        with self.world._lock:
+            names = ("X-Aurora-Instance", "X-Aurora-Scene", "X-Aurora-Revision", "X-Aurora-Client")
+            if any(not headers.get(name) for name in names):
+                return 428, {"ok": False, "message": "缺少状态保护信息，请刷新页面后重试。"}
+            instance, scene, revision, client = (headers[name] for name in names)
+            if (not scene.isascii() or not scene.isdigit() or len(scene) > 16 or
+                    not revision.isascii() or not revision.isdigit() or len(revision) > 16 or
+                    len(client) > 80 or not client.isascii() or
+                    not all(c.isalnum() or c in "-_" for c in client)):
+                return 400, {"ok": False, "message": "状态保护信息格式不正确。"}
+            if (instance != self.instance_id or int(scene) != self.world.scene_id or
+                    int(revision) != self.revision):
+                return 409, {"ok": False, "message": "场景或状态已变化，本次操作未执行，请刷新状态。"}
+            if (path not in ("/api/pause", "/api/reset") and
+                    self.owner_id is not None and self.owner_id != client):
+                return 409, {"ok": False, "message": "其他页面正在控制巡检；请先暂停，再从本页开始。"}
+            if path in ("/api/step", "/api/patrol/next", "/api/patrol/depart") and self.owner_id != client:
+                return 409, {"ok": False, "message": "本页没有巡检控制权，请先点击开始。"}
+            action_name, _ = POST_ACTIONS[path]
+            ok, message, state = getattr(self.world, action_name)(**payload)
+            if not ok:
+                return 400, {"ok": False, "message": message}
+            self.revision += 1
+            if path == "/api/start":
+                self.owner_id = client
+            elif path in ("/api/pause", "/api/reset"):
+                self.owner_id = None
+            return 200, {"ok": True, "message": message, "state": self._control_snapshot(state)}
 
 
 class _AuroraHandler(BaseHTTPRequestHandler):
@@ -1120,7 +1185,7 @@ class _AuroraHandler(BaseHTTPRequestHandler):
                 self._static_resource(path, head_only=head_only)
                 return
             if path == "/api/state":
-                payload = self.server.world.snapshot()  # type: ignore[attr-defined]
+                payload = self.server.snapshot()  # type: ignore[attr-defined]
                 self._send_json(payload, with_body=not head_only)
                 return
             if path in IMPLEMENTED_PATHS:
@@ -1142,145 +1207,17 @@ class _AuroraHandler(BaseHTTPRequestHandler):
             if self._reject_body():
                 return
             path = urlsplit(self.path).path
-            if path in ("/api/patrol/config", "/api/patrol/next", "/api/patrol/depart"):
+            if path in POST_ACTIONS:
                 payload = self._json_object()
                 if payload is None:
                     return
-                expected = ({"mode", "rounds", "fire_rule", "fire_probability", "rest_seconds"}
-                            if path.endswith("config") else {"scene_id", "round_id"})
-                if set(payload) != expected:
-                    self._error(400, "巡检请求字段不完整或包含多余字段。")
+                _, fields = POST_ACTIONS[path]
+                if set(payload) != fields:
+                    self._error(400, "请求字段不完整或包含多余字段。")
                     return
-                action = {"/api/patrol/config": self.server.world.configure_patrol,
-                          "/api/patrol/next": self.server.world.next_round,
-                          "/api/patrol/depart": self.server.world.depart}[path]
-                ok, message, state = action(**payload)
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path in ("/api/start", "/api/pause", "/api/step"):
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if payload:
-                    self._error(400, "该接口不接受参数，请发送空对象 {}。")
-                    return
-                world = self.server.world  # type: ignore[attr-defined]
-                action = {"/api/start": world.start, "/api/pause": world.pause,
-                          "/api/step": world.step}[path]
-                ok, message, state = action()
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/move":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if set(payload) != {"direction"}:
-                    self._error(400, "请求必须且只能包含 direction 字段。")
-                    return
-                ok, message, state = self.server.world.move(payload.get("direction"))  # type: ignore[attr-defined]
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/reset":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if payload:
-                    self._error(400, "reset 不接受参数，请发送空对象 {}。")
-                    return
-                ok, message, state = self.server.world.reset()  # type: ignore[attr-defined]
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/fire":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if set(payload) != {"x", "y"}:
-                    self._error(400, "请求必须且只能包含 x、y 字段。")
-                    return
-                ok, message, state = self.server.world.fire(  # type: ignore[attr-defined]
-                    payload.get("x"), payload.get("y"))
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/random-fire":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if payload:
-                    self._error(400, "该接口不接受参数，请发送空对象 {}。")
-                    return
-                ok, message, state = self.server.world.random_fire()  # type: ignore[attr-defined]
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/obstacle":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if set(payload) != {"x", "y"}:
-                    self._error(400, "请求必须且只能包含 x、y 字段。")
-                    return
-                ok, message, state = self.server.world.obstacle(  # type: ignore[attr-defined]
-                    payload.get("x"), payload.get("y"))
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/fault":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if set(payload) != {"device_id"}:
-                    self._error(400, "请求必须且只能包含 device_id 字段。")
-                    return
-                ok, message, state = self.server.world.fault(  # type: ignore[attr-defined]
-                    payload.get("device_id"))
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/photo/complete":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if set(payload) != {"scene_id", "event_id"}:
-                    self._error(400, "请求必须且只能包含 scene_id、event_id 字段。")
-                    return
-                ok, message, state = self.server.world.photo_complete(  # type: ignore[attr-defined]
-                    payload.get("scene_id"), payload.get("event_id"))
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
-                return
-            if path == "/api/fire/ack":
-                payload = self._json_object()
-                if payload is None:
-                    return
-                if set(payload) != {"scene_id", "fire_id"}:
-                    self._error(400, "请求必须且只能包含 scene_id、fire_id 字段。")
-                    return
-                ok, message, state = self.server.world.fire_ack(  # type: ignore[attr-defined]
-                    payload.get("scene_id"), payload.get("fire_id"))
-                if not ok:
-                    self._error(400, message)
-                    return
-                self._send_json({"ok": True, "message": message, "state": state})
+                status, result = self.server.execute(path, payload, self.headers)
+                # Network IO must not hold the world's lock.
+                self._send_json(result, status)
                 return
             if path == "/api/state" or path in STATIC_RESOURCES:
                 self._error(405, "该资源只支持 GET 或 HEAD。")

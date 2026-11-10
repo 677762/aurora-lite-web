@@ -23,9 +23,15 @@ def fail(message):
     return 1
 
 
-def http(base, path, method="GET", payload=None):
+def http(base, path, method="GET", payload=None, state=None):
     data = None
     headers = {}
+    if method == "POST":
+        control = state["control"]
+        headers.update({"X-Aurora-Instance": control["instance_id"],
+                        "X-Aurora-Scene": str(state["scene_id"]),
+                        "X-Aurora-Revision": str(control["revision"]),
+                        "X-Aurora-Client": "http-smoke"})
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -106,7 +112,7 @@ def main():
               "脚本 Content-Type 不是 JavaScript")
         check(b"/api/state" in body, "前端脚本缺少 /api/state 调用")
 
-        status, _, body = http(base, "/api/move", "POST", {"direction": "right"})
+        status, _, body = http(base, "/api/move", "POST", {"direction": "right"}, state)
         check(status == 200, f"POST /api/move 返回 {status}")
         moved = json.loads(body)
         check(moved.get("ok") is True, "移动响应 ok 不为 true")
@@ -118,7 +124,7 @@ def main():
               and "trail" in moved_state, "成功响应缺少完整 state 字段")
 
         old_scene = moved_state["scene_id"]
-        status, _, body = http(base, "/api/reset", "POST", {})
+        status, _, body = http(base, "/api/reset", "POST", {}, moved_state)
         check(status == 200, f"POST /api/reset 返回 {status}")
         reset_state = json.loads(body)["state"]
         check(reset_state["scene_id"] == old_scene + 1,

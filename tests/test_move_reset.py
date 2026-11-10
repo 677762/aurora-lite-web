@@ -8,6 +8,7 @@
 """
 
 import json
+from control_test_client import guard_headers, business_state
 import socket
 import threading
 import unittest
@@ -301,6 +302,9 @@ class MoveResetHttpTests(unittest.TestCase):
 
     def request(self, path, method="GET", body=None, content_type=None):
         request = urllib.request.Request(self.url(path), data=body, method=method)
+        if method == "POST":
+            for name, value in guard_headers(self.httpd).items():
+                request.add_header(name, value)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
@@ -419,7 +423,7 @@ class MoveResetHttpTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertTrue(payload["ok"])
         expected = dict(EXPECTED_STATE, scene_id=2)
-        self.assertEqual(payload["state"], expected)
+        self.assertEqual(business_state(payload["state"]), expected)
         self.assertEqual(self.world.snapshot(), expected)
 
     def test_reset_increments_scene_id_across_calls(self):
@@ -471,7 +475,7 @@ class MoveResetHttpTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("POST", "/api/move", body=b'{"direction":"right"}',
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 200)
             self.assertTrue(json.loads(first.read())["ok"])

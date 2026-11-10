@@ -2,6 +2,7 @@
 import concurrent.futures
 import http.client
 import json
+from control_test_client import guard_headers
 import threading
 import unittest
 from unittest.mock import patch
@@ -278,7 +279,8 @@ class PatrolHTTP(unittest.TestCase):
         self.addCleanup(self.conn.close)
 
     def request(self, path, body, method="POST"):
-        self.conn.request(method, path, json.dumps(body))
+        self.conn.request(method, path, json.dumps(body),
+                          guard_headers(self.server) if method == "POST" else {})
         result = self.conn.getresponse()
         raw = result.read()
         return result.status, json.loads(raw) if raw else None
@@ -287,13 +289,17 @@ class PatrolHTTP(unittest.TestCase):
         self.assertEqual(self.request("/api/patrol/config", CONFIG)[0], 200)
         before = self.world.snapshot()
         for path, body in [("/api/patrol/config", {}), ("/api/patrol/config", CONFIG | {"extra": 1}),
-                           ("/api/patrol/next", {}), ("/api/patrol/next", {"scene_id": 1, "round_id": 1}),
+                           ("/api/patrol/next", {}),
                            ("/api/patrol/config", CONFIG | {"rounds": True})]:
             self.assertEqual(self.request(path, body)[0], 400)
             self.assertEqual(before, self.world.snapshot())
+        # Structurally valid driver commands require an owner before business validation.
+        self.assertEqual(self.request("/api/patrol/next", {"scene_id":1,"round_id":1})[0], 409)
+        self.assertEqual(self.request("/api/patrol/depart", {"scene_id":True,"round_id":2})[0], 409)
+        self.assertEqual(before, self.world.snapshot())
         for path in ["/api/patrol/config", "/api/patrol/next", "/api/patrol/depart"]:
             self.assertEqual(self.request(path, {}, "HEAD"), (405, None))
             self.assertEqual(self.request(path, {}, "BREW")[0], 405)
-        for payload in [{}, {"scene_id":True,"round_id":2}, {"scene_id":1,"round_id":2,"extra":0}]:
+        for payload in [{}, {"scene_id":1,"round_id":2,"extra":0}]:
             self.assertEqual(self.request('/api/patrol/depart', payload)[0], 400)
             self.assertEqual(before, self.world.snapshot())

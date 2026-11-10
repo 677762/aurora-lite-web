@@ -9,6 +9,7 @@
 """
 
 import json
+from control_test_client import guard_headers
 import random
 import socket
 import threading
@@ -544,6 +545,9 @@ class FireHttpTests(unittest.TestCase):
 
     def request(self, path, method="GET", body=None, content_type=None):
         request = urllib.request.Request(self.url(path), data=body, method=method)
+        if method == "POST":
+            for name, value in guard_headers(self.httpd).items():
+                request.add_header(name, value)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
@@ -690,7 +694,7 @@ class FireHttpTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("POST", "/api/fire", body=b'{"x":3,"y":2}',
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 200)
             self.assertTrue(json.loads(first.read())["ok"])

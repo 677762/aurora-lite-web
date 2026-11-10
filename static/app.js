@@ -10,6 +10,10 @@
   const point = value => Array.isArray(value) && value.length === 2 &&
     integer(value[0]) && value[0] < 18 && integer(value[1]) && value[1] < 12;
 
+  const sameScene = (a, b) => a?.scene_id === b?.scene_id && a?.control.instance_id === b?.control.instance_id;
+  const newClientId = () => globalThis.crypto?.randomUUID?.() ||
+    `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
   function photoEvent(event) {
     return object(event) && integer(event.id) && event.id > 0 && event.type === 'photo_required' &&
       typeof event.name === 'string' && point([event.x, event.y]) &&
@@ -50,6 +54,12 @@
             state.events.some(event => event.id === item.photo_event_id && event.category === 'fire' &&
               event.fire_id === item.fire_id && event.x === item.x && event.y === item.y)))) {
       throw new Error('后端案件缺失或格式不正确');
+    }
+    const control = state.control;
+    if (!object(control) || typeof control.instance_id !== 'string' || !control.instance_id ||
+        !integer(control.revision) || !(control.owner_id === null ||
+          (typeof control.owner_id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(control.owner_id)))) {
+      throw new Error('后端控制保护信息缺失或格式不正确，请确认前后端已同步升级');
     }
     const m = state.metrics;
     if (!object(m) || !['steps', 'devices_checked', 'devices_total', 'completion_pct',
@@ -173,7 +183,7 @@
           const button = doc.createElement('button'); button.type = 'button';
           button.textContent = device.checked ? '已巡检，故障状态已锁定' : device.fault ? '恢复正常' : '标记故障';
           button.disabled = device.checked; button.dataset.deviceId = device.id;
-          button.addEventListener('click', () => onFault(device.id, state.scene_id));
+          button.addEventListener('click', () => onFault(device.id, state.scene_id, state.control.instance_id));
           card.append(button);
         }
         return card;
@@ -245,7 +255,7 @@
   function createPhotoGallery(doc, onRetry) {
     const container = doc.getElementById('photos');
     const records = new Map();
-    let scene = null, lastId = 0;
+    let scene = null, instance = null, lastId = 0;
 
     function render() {
       const figures = [...records.values()].reverse().map(record => {
@@ -266,8 +276,8 @@
         } else {
           caption.textContent += ' 照片生成失败：' + record.error + '。重试使用保留的同一快照。';
           const retry = doc.createElement('button'); retry.type = 'button'; retry.textContent = '重试生成 PNG';
-          const retryScene = scene;
-          retry.addEventListener('click', () => onRetry(retryScene, event.id));
+          const retryScene = scene, retryInstance = instance;
+          retry.addEventListener('click', () => onRetry(retryScene, event.id, retryInstance));
           figure.append(caption, retry);
         }
         return figure;
@@ -298,8 +308,8 @@
       }
     }
     function accept(state) {
-      if (state.scene_id !== scene) {
-        scene = state.scene_id; records.clear();
+      if (state.scene_id !== scene || state.control.instance_id !== instance) {
+        scene = state.scene_id; instance = state.control.instance_id; records.clear();
         lastId = state.events.at(-1)?.id || 0;
         render(); return true;
       }
@@ -321,7 +331,7 @@
       const success = capture(record); render(); return success;
     }
     function prepare(state, id) {
-      if (state.scene_id !== scene) return false;
+      if (state.scene_id !== scene || state.control.instance_id !== instance) return false;
       const existing = records.get(id);
       if (existing) return !!existing.png || retry(scene, id);
       const event = state.events.find(item => item.id === id);
@@ -340,11 +350,13 @@
   }
 
   function createController(doc, fetchApi, { timeoutMs = 8000,
-    setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+    setTimer = setTimeout, clearTimer = clearTimeout, clientId = newClientId() } = {}) {
     const byId = id => doc.getElementById(id);
     const viewer = createViewer(doc, fetchApi, { bindRefresh: false, onFault: fault });
     const gallery = createPhotoGallery(doc, retryPhoto);
     const directions = [...doc.querySelectorAll('[data-dir]')];
+    let lastResponse = null;
+    const otherController = () => !!state?.control.owner_id && state.control.owner_id !== clientId;
     let state = null, ready = false, epoch = 0, timer = null, automatic = false, scheduleVersion = 0;
     let fireTool = false, wallTool = false;
     let replay = null, replayTimer = null, replayPoll = null, replayEpoch = 0;
@@ -352,9 +364,9 @@
     const speedDelays = new Map([['0.5', 800], ['1', 400], ['2', 200], ['4', 100]]);
     let speed = '1', delayMs = 400;
 
-    const replaySignature = value => JSON.stringify(['scene_id', 'robot', 'mode', 'steps',
+    const replaySignature = value => JSON.stringify([value.control.instance_id, ...['scene_id', 'robot', 'mode', 'steps',
       'walls', 'obstacles', 'fires', 'devices', 'target', 'target_kind', 'path', 'logs', 'events',
-      'trail', 'trail_truncated', 'metrics', 'incidents', 'navigation', 'patrol'].map(key => value[key]));
+      'trail', 'trail_truncated', 'metrics', 'incidents', 'navigation', 'patrol'].map(key => value[key])]);
     function replayUI() {
       const eligible = ready && !pending && !automatic && state && ['paused', 'complete'].includes(state.mode);
       byId('replayPlay').disabled = !eligible || !!replay?.playing;
@@ -430,31 +442,39 @@
 
     function controls() {
       byId('autoControls').disabled = !state || !!replay;
-      byId('manualControls').disabled = !ready || !!replay || pending > 0 || automatic || state?.mode === 'running';
-      byId('patrolConfig').disabled = !ready || !!replay || pending > 0 || state?.patrol.round_id > 0;
-      byId('start').disabled = !ready || !!replay || pending > 0 || automatic;
+      byId('manualControls').disabled = !ready || otherController() || !!replay || pending > 0 || automatic || state?.mode === 'running';
+      byId('patrolConfig').disabled = !ready || otherController() || !!replay || pending > 0 || state?.patrol.round_id > 0;
+      byId('start').disabled = !ready || otherController() || !!replay || pending > 0 || automatic;
       // Interruption remains available while a step or start is in flight.
       byId('pause').disabled = !state || !!replay;
       byId('reset').disabled = !state || !!replay;
       byId('refreshState').disabled = pending > 0;
-      byId('fireControls').disabled = !ready || !!replay || pending > 0;
-      byId('toolWall').disabled = !ready || !!replay || pending > 0;
-      byId('randomFire').disabled = !ready || !!replay || pending > 0 || !state?.devices.some(device =>
+      byId('fireControls').disabled = !ready || otherController() || !!replay || pending > 0;
+      byId('toolWall').disabled = !ready || otherController() || !!replay || pending > 0;
+      byId('randomFire').disabled = !ready || otherController() || !!replay || pending > 0 || !state?.devices.some(device =>
         (device.x !== state.robot[0] || device.y !== state.robot[1]) &&
         !state.fires.some(fire => fire.x === device.x && fire.y === device.y) &&
         ![...state.walls, ...state.obstacles].some(([x, y]) => x === device.x && y === device.y));
       byId('randomFire').title = '从尚未起火且未被机器人占用的检查点中随机新增一处火情。';
       for (const card of byId('devices').children) {
         const button = card.children[2];
-        if (button) button.disabled = !ready || !!replay || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
+        if (button) button.disabled = !ready || otherController() || !!replay || pending > 0 || state.devices.find(d => d.id === button.dataset.deviceId)?.checked;
       }
-      gallery.lock(!ready || !!replay || pending > 0);
+      gallery.lock(!ready || otherController() || !!replay || pending > 0);
       renderCases();
       replayUI();
     }
     const configIds = ['patrolMode','patrolRounds','fireRule','fireProbability','restSeconds'];
     let displayedConfig = null;
+    function syncPatrolRounds() {
+      const single = byId('patrolMode').value === 'single';
+      byId('patrolRounds').disabled = single;
+      if (single) byId('patrolRounds').value = '1';
+    }
     function readPatrolConfig() {
+      // Form restoration or programmatic selection can skip the change event.
+      // Enforce the mode invariant again at the submission boundary.
+      syncPatrolRounds();
       const numbers = ['patrolRounds','fireProbability','restSeconds'].map(id => byId(id).value);
       if (numbers.some(v => !/^\d+$/.test(v))) {
         byId('notice').textContent = '轮数、概率和停靠秒数须填写整数。'; return null;
@@ -470,6 +490,7 @@
         configIds.forEach((id, i) => { byId(id).value = String(values[i]); });
         displayedConfig = configKey;
       }
+      syncPatrolRounds();
       const phase = p.phase === 'resting' ? `初始位置停靠 ${c.rest_seconds} 秒，本轮火情已准备` :
         state.target_kind === 'home' ? '正在返回初始位置，本轮尚未结束' : p.phase === 'finished' ?
           p.round_id < c.rounds ? '已返回初始位置，准备下一轮' : '全部设定轮次已返程结束' :
@@ -515,9 +536,9 @@
           const button = doc.createElement('button'); button.type = 'button';
           button.textContent = item.status === 'photographed' ? '确认已查看照片' :
             record?.png ? '重试上报拍照完成' : record ? '重试生成 PNG 并上报' : '使用当前场景补拍并上报';
-          button.disabled = !ready || !!replay || pending > 0;
-          const scene = state.scene_id, id = item.fire_id, status = item.status;
-          button.addEventListener('click', () => caseAction(scene, id, status));
+          button.disabled = !ready || otherController() || !!replay || pending > 0;
+          const scene = state.scene_id, instance = state.control.instance_id, id = item.fire_id, status = item.status;
+          button.addEventListener('click', () => caseAction(scene, id, status, instance));
           card.append(button);
         }
         return card;
@@ -565,9 +586,10 @@
         ? automatic ? '正在自动巡检；可以随时暂停或重置。' : '后端处于巡检中；点击开始自动巡检，接续本页调度。'
         : value.mode === 'complete' ? '巡检已完成，自动循环已停止。' : '状态读取成功，可以操作。');
       byId('notice').textContent = navigationNotice(value.navigation.waiting ? message : byId('notice').textContent);
+      if (otherController()) byId('notice').textContent = '其他页面正在控制巡检，本页只读；如需接管，请先点击暂停，再点击开始。';
       const captured = gallery.accept(value);
       renderCases();
-      gallery.lock(!ready || !!replay || pending > 0);
+      gallery.lock(!ready || otherController() || !!replay || pending > 0);
       if (!captured) {
         stop();
         byId('notice').textContent = '照片生成失败，自动循环已停止。请在照片区域重试生成 PNG。';
@@ -576,25 +598,48 @@
       return true;
     }
     async function request(path, body, token) {
+      const readOnly = body === undefined;
+      if (!readOnly && (!state || !lastResponse || !sameScene(state, lastResponse))) {
+        throw new Error('场景已变化，本次操作未执行，请刷新状态');
+      }
+      if (!readOnly && !['/api/pause', '/api/reset'].includes(path) && otherController()) {
+        throw new Error('其他页面正在控制巡检，请先暂停后接管');
+      }
+      const controller = readOnly ? new AbortController() : null;
+      let rejectTimeout;
+      const timeout = readOnly ? new Promise((_, reject) => { rejectTimeout = reject; }) : null;
       // A slow mutation is not abandoned: pause/reset must wait for its reply.
       // Aborting fetch cannot roll back a step already executing on the server.
       const warning = setTimer(() => {
+        if (readOnly) {
+          const error = new Error('读取状态超时'); error.name = 'TimeoutError';
+          rejectTimeout(error); controller.abort();
+          return;
+        }
         if (token !== epoch) return;
         stop(); exitReplay(); ready = false;
         viewer.showError('请求响应超时，自动循环已停止；正在等待在途请求结束');
         controls();
       }, timeoutMs);
       try {
-        const options = body === undefined ? { cache: 'no-store' } : {
-          method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        const options = readOnly ? { cache: 'no-store', signal: controller.signal } : {
+          method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json',
+            'X-Aurora-Instance': lastResponse.control.instance_id,
+            'X-Aurora-Scene': String(lastResponse.scene_id),
+            'X-Aurora-Revision': String(lastResponse.control.revision), 'X-Aurora-Client': clientId }, body: JSON.stringify(body)
         };
-        const response = await fetchApi(path, options);
-        let value;
-        try { value = await response.json(); } catch { throw new Error('后端未返回有效 JSON'); }
-        if (!response.ok || (body !== undefined && value?.ok !== true)) {
-          throw new Error(typeof value?.message === 'string' ? value.message : `请求失败（HTTP ${response.status}）`);
-        }
-        return validateState(body === undefined ? value : value.state);
+        const operation = (async () => {
+          const response = await fetchApi(path, options);
+          let value;
+          try { value = await response.json(); } catch { throw new Error('后端未返回有效 JSON'); }
+          if (!response.ok || (!readOnly && value?.ok !== true)) {
+            throw new Error(typeof value?.message === 'string' ? value.message : `请求失败（HTTP ${response.status}）`);
+          }
+          return validateState(readOnly ? value : value.state);
+        })();
+        const result = await (readOnly ? Promise.race([operation, timeout]) : operation);
+        lastResponse = result;
+        return result;
       } finally { clearTimer(warning); }
     }
     function enqueue(work) {
@@ -604,13 +649,18 @@
       return result;
     }
     async function perform(path, body, token, report = true) {
+      if (token !== epoch) return false;
       try {
         const value = await request(path, body, token);
         if (token !== epoch) return false;
-        if (state && value.scene_id !== state.scene_id && path !== '/api/reset') {
+        if (state && !sameScene(value, state) && path !== '/api/reset') {
           stop();
           apply(value, '场景已变化，已刷新实际状态；自动循环保持停止。');
           return false;
+        }
+        if (automatic && value.control.owner_id !== clientId &&
+            (value.control.owner_id !== null || state?.control.owner_id === clientId)) {
+          stop(); apply(value, '控制权已变化，本页调度已停止；请确认状态后再开始。'); return false;
         }
         if (state && path !== '/api/reset' && value.patrol.round_id !== state.patrol.round_id &&
             !(path === '/api/start' && state.patrol.round_id === 0 && value.patrol.round_id === 1) &&
@@ -624,6 +674,9 @@
         if (token !== epoch) return false;
         const failedEpoch = stop(); exitReplay(); ready = false;
         const message = error instanceof TypeError ? '无法连接后端' : error.message || '操作失败';
+        if (error.name === 'TimeoutError') {
+          viewer.showError(message + '；自动循环已停止'); controls(); return false;
+        }
         // An error response contains no snapshot. Read authoritative state before
         // allowing further controls; this recovery GET belongs to the same queue.
         try {
@@ -651,6 +704,7 @@
       return ok;
     }
     async function reportPhotos(token) {
+      if (otherController()) return true;
       for (const record of gallery.records()) {
         if (token !== epoch || replay) return false;
         if (record.png && !record.reportAttempted && record.event.category === 'fire' &&
@@ -660,8 +714,8 @@
       }
       return true;
     }
-    function caseAction(scene, id, expectedStatus) {
-      if (replay || !ready || pending || scene !== state?.scene_id) return Promise.resolve(false);
+    function caseAction(scene, id, expectedStatus, instance) {
+      if (replay || !ready || otherController() || pending || instance !== state?.control.instance_id || scene !== state?.scene_id) return Promise.resolve(false);
       const item = state.incidents.find(c => c.fire_id === id);
       if (!item || item.status !== expectedStatus) return Promise.resolve(false);
       const token = epoch;
@@ -710,7 +764,7 @@
     }
     function start() {
       if (starting) return starting;
-      if (replay || !ready || pending || automatic) return Promise.resolve(false);
+      if (replay || !ready || otherController() || pending || automatic) return Promise.resolve(false);
       const config = state.patrol.round_id === 0 ? readPatrolConfig() : null;
       if (state.patrol.round_id === 0 && !config) return Promise.resolve(false);
       const token = stop(); automatic = true;
@@ -730,13 +784,13 @@
       return enqueue(() => perform(path, {}, token));
     }
     function move(direction) {
-      if (replay || !ready || pending || automatic || state.mode === 'running' ||
+      if (replay || !ready || otherController() || pending || automatic || state.mode === 'running' ||
           !['up', 'down', 'left', 'right'].includes(direction)) return Promise.resolve(false);
       const token = epoch;
       return enqueue(() => perform('/api/move', { direction }, token));
     }
     function editFire(path, body) {
-      if (replay || !ready || pending) return Promise.resolve(false);
+      if (replay || !ready || otherController() || pending) return Promise.resolve(false);
       const token = epoch;
       return enqueue(async () => {
         const ok = await perform(path, body, token);
@@ -746,12 +800,12 @@
         return ok;
       });
     }
-    function fault(id, scene = state?.scene_id) {
-      if (!state || scene !== state.scene_id || !state.devices.some(d => d.id === id && !d.checked)) return Promise.resolve(false);
+    function fault(id, scene = state?.scene_id, instance = state?.control.instance_id) {
+      if (!state || instance !== state.control.instance_id || scene !== state.scene_id || !state.devices.some(d => d.id === id && !d.checked)) return Promise.resolve(false);
       return editFire('/api/fault', { device_id: id });
     }
-    function retryPhoto(scene, id) {
-      if (replay || !ready || pending || scene !== state?.scene_id) return Promise.resolve(false);
+    function retryPhoto(scene, id, instance) {
+      if (replay || !ready || otherController() || pending || instance !== state?.control.instance_id || scene !== state?.scene_id) return Promise.resolve(false);
       const record = gallery.get(id);
       const item = state.incidents.find(c => c.photo_event_id === id);
       if (record?.event.category === 'fire' && item?.status === 'cleared') return Promise.resolve(false);
@@ -780,11 +834,14 @@
     byId('pause').addEventListener('click', () => interrupt('/api/pause'));
     byId('reset').addEventListener('click', () => interrupt('/api/reset'));
     byId('refreshState').addEventListener('click', refresh);
-    byId('patrolMode').addEventListener('change', () => {
+    function changePatrolMode() {
       const cycle = byId('patrolMode').value === 'cycle';
       byId('patrolRounds').value = cycle ? '5' : '1';
       byId('fireRule').value = cycle ? 'per_round' : 'first_start';
-    });
+      syncPatrolRounds();
+    }
+    byId('patrolMode').addEventListener('input', changePatrolMode);
+    byId('patrolMode').addEventListener('change', changePatrolMode);
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
     byId('toolFire').addEventListener('click', () => {
       if (replay || !ready || pending) return;
