@@ -573,7 +573,7 @@ class ServerLifecycleTests(unittest.TestCase):
         fake.serve_forever.side_effect = KeyboardInterrupt
         with mock.patch.object(server, "create_server", return_value=fake):
             with mock.patch("builtins.print"):
-                server.main()
+                server.main([])
         fake.serve_forever.assert_called_once_with()
         fake.server_close.assert_called_once_with()
 

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Python unit tests
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Node tests
+        run: node --test tests/test_app.cjs static/app.test.cjs
+
+      - name: Whitespace check
+        run: git diff --check
+
+      - name: Build Docker image
+        run: docker build --tag aurora-lite-web:ci .
+
+      - name: Smoke test container
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          container="aurora-d11-smoke"
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker rm -f "$container" >/dev/null 2>&1 || true
+          docker run -d --name "$container" -p 127.0.0.1:18000:8000 aurora-lite-web:ci
+          if ! python tests/smoke_http.py http://127.0.0.1:18000; then
+            echo "---- container logs ----"
+            docker logs "$container" || true
+            exit 1
+          fi
+
+      - name: Validate compose file
+        run: docker compose config

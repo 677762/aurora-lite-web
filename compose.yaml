@@ -1,0 +1,8 @@
+services:
+  aurora:
+    build:
+      context: .
+    image: aurora-lite-web:d11
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: "no"
