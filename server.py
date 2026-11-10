@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import RLock
 from urllib.parse import urlsplit
+import argparse
 import json
 import time
 from copy import deepcopy
@@ -1321,8 +1322,31 @@ def create_server(host: str = "127.0.0.1", port: int = 8000,
     return AuroraServer((host, port), _AuroraHandler, world if world is not None else World())
 
 
-def main() -> None:
-    httpd = create_server()
+def _port_argument(value: str) -> int:
+    """CLI 端口：仅接受 ASCII 数字组成的 1–65535 整数。"""
+    if not (value.isascii() and value.isdigit()):
+        raise argparse.ArgumentTypeError("端口必须是 1–65535 的整数。")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("端口必须是 1–65535 的整数。")
+    return port
+
+
+def _build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="server.py",
+        description="AURORA Lite 二维智能巡检教学仿真服务。",
+    )
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="监听地址（默认 127.0.0.1）")
+    parser.add_argument("--port", type=_port_argument, default=8000,
+                        help="监听端口，1–65535（默认 8000）")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_argument_parser().parse_args(argv)
+    httpd = create_server(args.host, args.port)
     host, port = httpd.server_address[:2]
     print(f"AURORA Lite 服务已启动：http://{host}:{port}  （按 Ctrl+C 停止）", flush=True)
     try:
@@ -1331,7 +1355,8 @@ def main() -> None:
         print("\n服务已停止。", flush=True)
     finally:
         httpd.server_close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
