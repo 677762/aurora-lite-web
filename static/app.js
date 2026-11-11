@@ -163,6 +163,7 @@
     function showError(message) {
       byId('notice').textContent = message + '，请重试。' + (hasSnapshot ? ' 当前显示上次成功快照，可能已过期。' : ' 尚无可用地图。');
       byId('previewNotice').textContent = hasSnapshot ? '连接异常：地图与状态保留上次快照，可能已过期。' : '未能读取后端状态，尚未显示场景。';
+      byId('patrolRound').textContent = hasSnapshot ? '轮次待刷新' : '轮次未知';
       byId('metricsStatus').textContent = hasSnapshot ? '上次成功快照的指标，可能已过期。请刷新状态。' : '尚无有效指标，请检查后端连接后刷新。';
       byId('mapHint').textContent = hasSnapshot ? '上次成功快照（可能已过期）；请刷新状态。' : '等待有效的后端状态。';
     }
@@ -482,23 +483,42 @@
       return {mode:byId('patrolMode').value, rounds:Number(numbers[0]), fire_rule:byId('fireRule').value,
         fire_probability:Number(numbers[1]), rest_seconds:Number(numbers[2])};
     }
-    function renderPatrol() {
+    function renderPatrolProgress() {
+      // Before the first start this is explicitly a draft, never a server-state mutation.
+      // Running, completed and read-only scenes continue to use authoritative snapshots.
+      if (!state || !ready) return;
       const p = state.patrol, c = p.config;
-      const values = [c.mode,c.rounds,c.fire_rule,c.fire_probability,c.rest_seconds];
-      const configKey = JSON.stringify([state.scene_id, ...values]);
-      if (p.round_id > 0 || displayedConfig !== configKey) {
-        configIds.forEach((id, i) => { byId(id).value = String(values[i]); });
-        displayedConfig = configKey;
+      if (p.round_id === 0 && !otherController() && !replay) {
+        const raw = byId('patrolMode').value === 'single' ? '1' : String(byId('patrolRounds').value);
+        const rounds = Number(raw);
+        const valid = /^\d+$/.test(raw) && Number.isInteger(rounds) && rounds >= 1 && rounds <= 20;
+        byId('patrolRound').textContent = valid ? `尚未开始 · 共 ${rounds} 轮` : '尚未开始 · 轮数待修正';
+        byId('patrolStatus').textContent = valid ? '待启动设置，点击开始后生效。' : '待启动设置：请输入 1–20 的整数。';
+        return;
       }
-      syncPatrolRounds();
       const phase = p.phase === 'resting' ? `初始位置停靠 ${c.rest_seconds} 秒，本轮火情已准备` :
         state.target_kind === 'home' ? '正在返回初始位置，本轮尚未结束' : p.phase === 'finished' ?
           p.round_id < c.rounds ? '已返回初始位置，准备下一轮' : '全部设定轮次已返程结束' :
             p.round_id ? '按 1→2→3→4 巡检，再返回初始位置' : '尚未开始';
-      byId('patrolStatus').textContent = `第 ${p.round_id} / ${c.rounds} 轮 · ${phase}。` +
+      byId('patrolRound').textContent = p.round_id === 0 ? `尚未开始 · 共 ${c.rounds} 轮` :
+        p.phase === 'finished' && p.round_id === c.rounds ? `已完成 ${p.round_id} / ${c.rounds} 轮` :
+          `第 ${p.round_id} / ${c.rounds} 轮`;
+      byId('patrolStatus').textContent = `${phase}。` +
         (p.phase === 'resting' && !automatic ? '本页自动调度已停止，点击开始接续。' : '') +
         (p.deferred_fire_ids.length ? ` ${p.deferred_fire_ids.join('、')} 是已过点的新火情，尚未观察；` +
           (p.round_id < c.rounds ? '留待下一轮，本轮不折返。' : '已无下一轮，请人工处理；不能视为已拍照。') : '');
+      if (p.round_id === 0 && otherController()) byId('patrolStatus').textContent = '后端设置，当前为只读查看。';
+    }
+    function renderPatrol() {
+      const p = state.patrol, c = p.config;
+      const values = [c.mode,c.rounds,c.fire_rule,c.fire_probability,c.rest_seconds];
+      const configKey = JSON.stringify([state.scene_id, ...values]);
+      if (p.round_id > 0 || otherController() || displayedConfig !== configKey) {
+        configIds.forEach((id, i) => { byId(id).value = String(values[i]); });
+        displayedConfig = configKey;
+      }
+      syncPatrolRounds();
+      renderPatrolProgress();
       const cards = p.history.map(r => {
         const card = doc.createElement('div'); card.className = 'round-result';
         const title = doc.createElement('strong'); title.textContent = `第 ${r.round_id} 轮 · 已返回初始位置`;
@@ -517,11 +537,11 @@
         const card = doc.createElement('div'); card.className = 'incident-state';
         const device = state.devices.find(d => d.x === item.x && d.y === item.y);
         const title = doc.createElement('strong'); title.textContent = `${device ? '检查点 ' + device.id + ' · ' : ''}${item.id} · (${item.x}, ${item.y}) · ${CASE_STATUS[item.status]}`;
-        const info = doc.createElement('p'); info.className = 'hint';
         const archived = state.patrol.history.find(r => r.event_ids.includes(item.photo_event_id)) ||
           (item.photo_event_id === null && state.patrol.history.find(r => r.fires.some(f => f.id === item.fire_id)));
         if (archived) title.textContent += ` · 第 ${archived.round_id} 轮归档`;
         const record = gallery.get(item.photo_event_id);
+        const info = doc.createElement('p'); info.className = 'hint';
         info.textContent = item.status === 'cleared' ? '火点已主动清除，案件结束；本页已有照片仍可下载。' :
           item.status === 'acknowledged' ? (archived ? '已确认查看该轮照片。' : '已确认查看照片；火点仍在，该格仍禁止通行。') :
           item.status === 'alerted' ? '等待机器人到达安全四邻格观察。' :
@@ -530,7 +550,6 @@
           record?.png ? (record.reportError || 'PNG 已显示，等待上报拍照完成。') :
           record ? 'PNG 尚未生成成功，可使用保留的同一快照重试。' :
           '这是历史待拍事件；可主动使用当前真实场景补拍，不代表原始事件画面。';
-        if (archived) info.textContent += ' 本案属于归档轮次；当前地图是否有火以地图标记为准，归档不代表人工确认或灭火。';
         card.append(title, info);
         if (['photo_pending', 'photographed'].includes(item.status)) {
           const button = doc.createElement('button'); button.type = 'button';
@@ -839,9 +858,12 @@
       byId('patrolRounds').value = cycle ? '5' : '1';
       byId('fireRule').value = cycle ? 'per_round' : 'first_start';
       syncPatrolRounds();
+      renderPatrolProgress();
     }
     byId('patrolMode').addEventListener('input', changePatrolMode);
     byId('patrolMode').addEventListener('change', changePatrolMode);
+    byId('patrolRounds').addEventListener('input', renderPatrolProgress);
+    byId('patrolRounds').addEventListener('change', renderPatrolProgress);
     byId('speed').addEventListener('change', () => setSpeed(byId('speed').value));
     byId('toolFire').addEventListener('click', () => {
       if (replay || !ready || pending) return;

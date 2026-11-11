@@ -17,10 +17,11 @@
   </header>
 
   <main id="main" tabindex="-1">
-    <section class="card stage" aria-labelledby="mapTitle">
+    <div class="dashboard-top">
+      <section class="card stage" aria-labelledby="mapTitle">
       <div class="section-title">
         <h2 id="mapTitle">巡检地图</h2>
-        <p id="mapHint">场景规格为 18 列 × 12 行；尚未读取状态。</p>
+        <p id="mapHint" hidden>场景规格为 18 列 × 12 行；尚未读取状态。</p>
       </div>
       <div class="row state-refresh">
         <button type="button" id="refreshState">刷新状态</button>
@@ -43,26 +44,19 @@
       </ul>
       <p id="mapDescription" class="hint">地图用于展示机器人、设备、墙、障碍、火情与规划路径。火点始终禁行，人工确认火情不会清除火点。</p>
     </section>
-
-    <aside class="side" aria-label="巡检控制与记录">
       <section class="card" aria-labelledby="controlsTitle">
         <div class="section-title">
           <h2 id="controlsTitle">机器人控制台</h2>
           <p>运行状态：<strong id="mode">未接入</strong></p>
         </div>
-        <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
-        <fieldset id="patrolConfig" disabled>
-          <legend>巡检与事件规则</legend>
-          <label for="patrolMode">巡检模式</label>
-          <select id="patrolMode"><option value="single">单轮巡检</option><option value="cycle" selected>周期巡检</option></select>
-          <label for="patrolRounds">总轮数（1–20）</label><input id="patrolRounds" type="number" min="1" max="20" step="1" value="5">
-          <label for="fireRule">自动火情规则</label>
-          <select id="fireRule"><option value="first_start">仅首次启动抽取</option><option value="per_round" selected>每轮独立抽取</option><option value="off">关闭自动火情</option></select>
-          <label for="fireProbability">每个可用检查点起火概率（%）</label><input id="fireProbability" type="number" min="0" max="100" step="1" value="25">
-          <label for="restSeconds">轮间停靠（秒）</label><input id="restSeconds" type="number" min="0" max="60" step="1" value="6">
-          <p class="hint">周期模式默认 5 轮、每点 25%、停靠 6 秒。回到起点后准备下一轮火情，停靠结束再出发；暂停继续不重抽。启动后配置锁定，重置后可修改。</p>
-        </fieldset>
-        <p id="patrolStatus" role="status">正在读取轮次…</p>
+        <div class="patrol-progress" role="status" aria-live="polite" aria-atomic="true">
+          <span class="eyebrow">当前巡检轮次</span>
+          <strong id="patrolRound">正在读取轮次…</strong>
+          <p id="patrolStatus" class="hint"></p>
+        </div>
+
+
+
         <fieldset id="autoControls" disabled aria-describedby="notice">
           <legend>自动巡检</legend>
           <div class="row">
@@ -71,6 +65,18 @@
             <button type="button" id="reset">重置场景</button>
           </div>
         </fieldset>
+        <p id="notice" role="status" aria-live="polite">正在读取后端状态…</p>
+        <section class="speed-control" id="speedControls" aria-labelledby="speedTitle">
+        <h3 id="speedTitle" hidden>巡检倍速</h3>
+        <label for="speed">巡检速度</label>
+        <select id="speed" aria-describedby="speedHint">
+          <option value="0.5">0.5× · 慢速</option>
+          <option value="1" selected>1× · 标准</option>
+          <option value="2">2× · 快速</option>
+          <option value="4">4× · 高速</option>
+        </select>
+
+      </section>
         <fieldset id="manualControls" disabled aria-describedby="manualHint notice">
           <legend>手动驾驶</legend>
           <div class="direction">
@@ -80,65 +86,35 @@
             <button type="button" data-dir="right" aria-label="机器人向右移动">→</button>
           </div>
         </fieldset>
-        <p id="manualHint" class="hint">暂停后可用方向按钮、方向键或 W/A/S/D 单步驾驶（按住不连发）；在输入框或按钮上操作键盘时不驾驶。机器人不能进入墙、障碍或火点。暂停与重置会等待在途的一步完成。</p>
-        <dl class="stats">
+        <details class="control-help"><summary>驾驶与操作说明</summary><p id="manualHint" class="hint">暂停后可用方向按钮、方向键或 W/A/S/D 单步驾驶（按住不连发）；在输入框或按钮上操作键盘时不驾驶。机器人不能进入墙、障碍或火点。暂停与重置会等待在途的一步完成。</p><p id="speedHint" class="hint">默认 1×；每步完成后等待 400 毫秒。</p></details>
+
+      </section>
+    </div>
+    <section class="card overview" aria-label="当前巡检概览"><dl class="stats">
           <div><dt>移动步数</dt><dd id="steps">未接入</dd></div>
           <div><dt>已巡检设备</dt><dd id="checked">未接入</dd></div>
           <div><dt>火情数量</dt><dd id="fireCount">未接入</dd></div>
           <div><dt>下一任务</dt><dd id="target">未接入</dd></div>
-        </dl>
-      </section>
-
-      <section class="card" aria-labelledby="devicesTitle">
+        </dl></section>
+    <section class="card" aria-labelledby="devicesTitle">
         <h2 id="devicesTitle">设备状态</h2>
         <div id="devices" class="devices">
           <p class="empty">设备状态未接入。</p>
         </div>
       </section>
-
-      <section class="card" aria-labelledby="roundHistoryTitle">
-        <h2 id="roundHistoryTitle">每轮巡检结果</h2>
-        <div id="roundHistory"><p class="empty">尚无已完成轮次。</p></div>
-        <p class="hint">换轮保留记录；结果保存在当前服务进程内，重置或服务重启后清空。照片保存在当前页面，换轮保留，重载后需依靠已下载文件。</p>
-      </section>
-
-      <section class="card" aria-labelledby="photosTitle">
-        <h2 id="photosTitle">现场取证照片</h2>
-        <div id="photos" class="photos">
-          <p class="empty">读取状态后等待新的观察事件。</p>
-        </div>
-      </section>
-
-      <section class="card" aria-labelledby="logsTitle">
-        <h2 id="logsTitle">巡检日志</h2>
-        <ul id="logs"><li class="empty">暂无巡检日志。</li></ul>
-      </section>
-
-      <section class="card" id="speedControls" aria-labelledby="speedTitle">
-        <h2 id="speedTitle">巡检倍速</h2>
-        <label for="speed">巡检速度</label>
-        <select id="speed" aria-describedby="speedHint">
-          <option value="0.5">0.5× · 慢速</option>
-          <option value="1" selected>1× · 标准</option>
-          <option value="2">2× · 快速</option>
-          <option value="4">4× · 高速</option>
-        </select>
-        <p id="speedHint" class="hint">默认 1×；每步完成后等待 400 毫秒。</p>
-      </section>
-
-      <section class="card" id="replayControls" aria-labelledby="replayTitle">
-        <h2 id="replayTitle">轨迹回放</h2>
-        <div class="replay-actions">
-          <button id="replayPlay" type="button" disabled>播放轨迹</button>
-          <button id="replayPause" type="button" disabled>暂停回放</button>
-          <button id="replayExit" type="button" disabled>退出回放</button>
-        </div>
-        <label for="replaySeek">回放进度</label>
-        <input id="replaySeek" type="range" min="0" max="0" value="0" step="1" disabled aria-describedby="replayStatus">
-        <p id="replayStatus" class="hint">暂停或完成巡检后可回放。</p>
-      </section>
-
-      <section class="card" id="metrics" aria-labelledby="metricsTitle">
+    <section class="card configuration" aria-labelledby="configTitle">
+      <h2 id="configTitle">巡检设置</h2>
+      <fieldset id="patrolConfig" disabled>
+          <legend>巡检与事件规则</legend>
+          <div class="setting-field"><label for="patrolMode">巡检模式</label><select id="patrolMode"><option value="single">单轮巡检</option><option value="cycle" selected>周期巡检</option></select></div>
+          <div class="setting-field"><label for="patrolRounds">总轮数（1–20）</label><input id="patrolRounds" type="number" min="1" max="20" step="1" value="5"></div>
+          <div class="setting-field"><label for="fireRule">自动火情规则</label><select id="fireRule"><option value="first_start">仅首次启动抽取</option><option value="per_round" selected>每轮独立抽取</option><option value="off">关闭自动火情</option></select></div>
+          <div class="setting-field"><label for="fireProbability">每个可用检查点起火概率（%）</label><input id="fireProbability" type="number" min="0" max="100" step="1" value="25"></div>
+          <div class="setting-field"><label for="restSeconds">轮间停靠（秒）</label><input id="restSeconds" type="number" min="0" max="60" step="1" value="6"></div>
+          <p class="hint">周期模式默认 5 轮、每点 25%、停靠 6 秒。回到起点后准备下一轮火情，停靠结束再出发；暂停继续不重抽。启动后配置锁定，重置后可修改。</p>
+        </fieldset>
+    </section>
+    <section class="card" id="metrics" aria-labelledby="metricsTitle">
         <h2 id="metricsTitle">巡检指标</h2>
         <p id="metricsStatus" class="hint">正在等待有效的后端指标…</p>
         <dl class="stats metrics-grid" aria-describedby="metricsStatus metricsHint">
@@ -149,15 +125,39 @@
           <div class="metric-wide"><dt>当前火点的拍照请求数（已观察）</dt><dd id="metricPhotoRequests">—</dd></div>
           <div class="metric-wide"><dt>地图变化触发的重规划次数</dt><dd id="metricReplans">—</dd></div>
         </dl>
-        <p id="metricsHint" class="hint">指标由后端记录，刷新和回放不增加计数。拍照请求数统计当前已观察火点，不代表 PNG 生成成功；清除对应火点后会减少。重置场景后重新统计。</p>
+        <p id="metricsHint" hidden class="hint">指标由后端记录，刷新和回放不增加计数。拍照请求数统计当前已观察火点，不代表 PNG 生成成功；清除对应火点后会减少。重置场景后重新统计。</p>
       </section>
-
-      <section class="card" id="incidents" aria-labelledby="incidentsTitle">
+    <section class="card" aria-labelledby="roundHistoryTitle">
+        <h2 id="roundHistoryTitle">每轮巡检结果</h2>
+        <div id="roundHistory"><p class="empty">尚无已完成轮次。</p></div>
+        <p class="hint">换轮保留记录；结果保存在当前服务进程内，重置或服务重启后清空。照片保存在当前页面，换轮保留，重载后需依靠已下载文件。</p>
+      </section>
+    <section class="card" aria-labelledby="photosTitle">
+        <h2 id="photosTitle">现场取证照片</h2>
+        <div id="photos" class="photos">
+          <p class="empty">读取状态后等待新的观察事件。</p>
+        </div>
+      </section>
+    <section class="card" aria-labelledby="logsTitle">
+        <h2 id="logsTitle">巡检日志</h2>
+        <ul id="logs"><li class="empty">暂无巡检日志。</li></ul>
+      </section>
+    <section class="card" id="replayControls" aria-labelledby="replayTitle">
+        <h2 id="replayTitle">轨迹回放</h2>
+        <div class="replay-actions">
+          <button id="replayPlay" type="button" disabled>播放轨迹</button>
+          <button id="replayPause" type="button" disabled>暂停回放</button>
+          <button id="replayExit" type="button" disabled>退出回放</button>
+        </div>
+        <label for="replaySeek">回放进度</label>
+        <input id="replaySeek" type="range" min="0" max="0" value="0" step="1" disabled aria-describedby="replayStatus">
+        <p id="replayStatus" class="hint">暂停或完成巡检后可回放。</p>
+      </section>
+    <section class="card" id="incidents" aria-labelledby="incidentsTitle">
         <h2 id="incidentsTitle">火情案件</h2>
         <div id="incidentList" aria-live="polite"><p class="empty">正在读取火情案件…</p></div>
         <p class="hint">生成 PNG 后才能上报拍照完成；拍照后继续巡检，无需等待人工确认；人工确认与清除火点是不同操作。只有清除火点才解除该格的火情禁行。</p>
       </section>
-    </aside>
   </main>
 
 </body>

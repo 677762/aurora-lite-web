@@ -1339,3 +1339,77 @@ test('single mode with an uncommitted selector change starts against real HTTP',
   assert.equal(h.doc.getElementById('patrolRounds').value,'1');
   assert.equal(await h.app.pause(),true);
 });
+
+test('prominent patrol round uses backend phase and clears on reset', async () => {
+  let current = snapshot({patrol:patrol({config:{mode:'cycle',rounds:5,fire_rule:'off',fire_probability:25,rest_seconds:6},round_id:0,phase:'ready',auto_requested:false})});
+  const h = setup(async path => reply(current, path !== '/api/state'));
+  await h.app.refresh();
+  assert.equal(h.doc.getElementById('patrolRound').textContent, '尚未开始 · 共 5 轮');
+  h.doc.getElementById('patrolRounds').value = '10';
+  h.doc.getElementById('patrolRounds').input?.();
+  assert.equal(h.doc.getElementById('patrolRound').textContent, '尚未开始 · 共 10 轮', 'unstarted settings preview updates immediately');
+  assert.match(h.doc.getElementById('patrolStatus').textContent, /待启动设置/);
+  for (const [round, phase, mode, expected] of [
+    [2,'active','running','第 2 / 5 轮'], [2,'active','paused','第 2 / 5 轮'],
+    [3,'resting','paused','第 3 / 5 轮'], [4,'finished','complete','第 4 / 5 轮'],
+    [5,'finished','complete','已完成 5 / 5 轮']
+  ]) {
+    current = snapshot({mode,patrol:patrol({...current.patrol,round_id:round,phase,depart_at:phase==='resting'?Date.now()+6000:null})});
+    await h.app.refresh();
+    assert.equal(h.doc.getElementById('patrolRound').textContent, expected);
+  }
+  current = snapshot({scene_id:2,patrol:patrol({...current.patrol,round_id:0,phase:'ready',auto_requested:false})});
+  await h.app.reset();
+  assert.equal(h.doc.getElementById('patrolRound').textContent, '尚未开始 · 共 5 轮');
+});
+
+test('failed state read marks prominent round as stale instead of current', async () => {
+  let fail = false;
+  const h = setup(async path => { if(fail) throw new TypeError('offline'); return reply(snapshot({patrol:patrol()}), path !== '/api/state'); });
+  await h.app.refresh(); fail = true;
+  await h.app.refresh();
+  assert.equal(h.doc.getElementById('patrolRound').textContent, '轮次待刷新');
+});
+
+test('case cards omit repeated explanatory prose but keep archive identity and confirmation', async () => {
+  const history = [{round_id:1,steps:72,end_robot:[1,1],devices:[],fires:[],event_ids:[1]}];
+  const h=setup(async path=>reply(caseState('photographed',{events:[fireEvent(1,{round_id:1})],patrol:patrol({round_id:2,history})}),path!=='/api/state'));
+  await h.app.refresh(); await flush();
+  const card=h.doc.getElementById('incidentList').children[0];
+  assert.match(caseText(h),/F1.*待人工确认.*第 1 轮归档/);
+  assert.doesNotMatch(caseText(h), /当前地图是否有火以地图标记为准|归档不代表人工确认或灭火/, 'removed archive explanation must not reappear');
+  assert.match(caseText(h), /先查看此前下载的原图/);
+  assert.match(caseButton(h).textContent,/确认已查看照片/);
+  assert.equal(caseButton(h).disabled,false);
+});
+
+
+test('draft round preview validates bounds and tracks single/cycle mode without writing the server', async()=>{
+  const current=snapshot({patrol:patrol({config:{mode:'cycle',rounds:5,fire_rule:'off',fire_probability:25,rest_seconds:6},round_id:0,phase:'ready',auto_requested:false})});
+  const h=setup(async path=>reply(current,path!=='/api/state')); await h.app.refresh();
+  const rounds=h.doc.getElementById('patrolRounds'),label=h.doc.getElementById('patrolRound');
+  for(const value of ['','0','21','-1','1.5','abc']){rounds.value=value;rounds.input?.();assert.equal(label.textContent,'尚未开始 · 轮数待修正');}
+  for(const value of ['1','10','20']){rounds.value=value;rounds.input?.();assert.equal(label.textContent,`尚未开始 · 共 ${value} 轮`);}
+  h.doc.getElementById('patrolMode').value='single';h.doc.getElementById('patrolMode').change();assert.equal(label.textContent,'尚未开始 · 共 1 轮');
+  h.doc.getElementById('patrolMode').value='cycle';h.doc.getElementById('patrolMode').change();assert.equal(label.textContent,'尚未开始 · 共 5 轮');
+  assert.deepEqual(h.calls.map(c=>c[0]),['/api/state']);assert.equal(current.patrol.config.rounds,5);
+});
+
+test('draft round preview survives a pause before start but reset restores server defaults',async()=>{
+  const config={mode:'cycle',rounds:5,fire_rule:'off',fire_probability:25,rest_seconds:6};
+  const h=setup(async path=>reply(snapshot({scene_id:path==='/api/reset'?2:1,patrol:patrol({config,round_id:0,phase:'ready',auto_requested:false})}),path!=='/api/state'));
+  await h.app.refresh();const rounds=h.doc.getElementById('patrolRounds');rounds.value='10';rounds.input?.();
+  await h.app.pause();assert.equal(h.doc.getElementById('patrolRound').textContent,'尚未开始 · 共 10 轮');
+  await h.app.reset();assert.equal(h.doc.getElementById('patrolRound').textContent,'尚未开始 · 共 5 轮');assert.equal(rounds.value,'5');
+});
+
+test('spectator and failed reads cannot display editable draft rounds as current backend state',async()=>{
+  const config={mode:'cycle',rounds:5,fire_rule:'off',fire_probability:25,rest_seconds:6};
+  let current=snapshot({patrol:patrol({config,round_id:0,phase:'ready',auto_requested:false})}),fail=false;
+  const h=setup(async path=>{if(fail)throw new TypeError('offline');return reply(current,path!=='/api/state');});
+  await h.app.refresh();const rounds=h.doc.getElementById('patrolRounds');rounds.value='10';rounds.input?.();
+  current={...current,control:{...current.control,owner_id:'tab-b',revision:1}};await h.app.refresh();
+  assert.equal(h.doc.getElementById('patrolRound').textContent,'尚未开始 · 共 5 轮');assert.equal(rounds.value,'5');
+  assert.match(h.doc.getElementById('patrolStatus').textContent,/只读/);rounds.value='12';rounds.input?.();assert.equal(h.doc.getElementById('patrolRound').textContent,'尚未开始 · 共 5 轮');
+  fail=true;await h.app.refresh();rounds.value='10';rounds.input?.();assert.equal(h.doc.getElementById('patrolRound').textContent,'轮次待刷新');
+});
