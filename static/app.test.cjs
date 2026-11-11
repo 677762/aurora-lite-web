@@ -1413,3 +1413,17 @@ test('spectator and failed reads cannot display editable draft rounds as current
   assert.match(h.doc.getElementById('patrolStatus').textContent,/只读/);rounds.value='12';rounds.input?.();assert.equal(h.doc.getElementById('patrolRound').textContent,'尚未开始 · 共 5 轮');
   fail=true;await h.app.refresh();rounds.value='10';rounds.input?.();assert.equal(h.doc.getElementById('patrolRound').textContent,'轮次待刷新');
 });
+
+
+test('replay entry and exit switch unstarted draft rounds immediately without changing backend state', async()=>{
+  const config={mode:'cycle',rounds:5,fire_rule:'off',fire_probability:25,rest_seconds:6};
+  const current=snapshot({mode:'paused',patrol:patrol({config,round_id:0,phase:'ready',auto_requested:false})});
+  const h=setup(async path=>reply(current,path!=='/api/state'));await h.app.refresh();
+  const rounds=h.doc.getElementById('patrolRounds'),label=h.doc.getElementById('patrolRound');
+  rounds.value='10';rounds.input();assert.equal(label.textContent,'尚未开始 · 共 10 轮');
+  assert.equal(h.app.playReplay(),true);assert.equal(label.textContent,'尚未开始 · 共 5 轮');
+  await h.tick(1000);assert.equal(label.textContent,'尚未开始 · 共 5 轮');
+  h.app.exitReplay();assert.equal(label.textContent,'尚未开始 · 共 10 轮');
+  assert.equal(rounds.value,'10');assert.match(h.doc.getElementById('patrolStatus').textContent,/待启动设置/);
+  assert.ok(h.calls.every(([path])=>path==='/api/state'));assert.equal(current.patrol.config.rounds,5);
+});

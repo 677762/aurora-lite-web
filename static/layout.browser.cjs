@@ -67,6 +67,25 @@ test('unstarted round edits preview immediately then actual startup uses saved r
   await page.locator('#reset').click();await page.waitForFunction(()=>document.querySelector('#patrolRound').textContent==='尚未开始 · 共 5 轮');await page.close();
 });
 
+test('paused unstarted snapshot fixture preserves the ten-round draft across replay polling',async()=>{
+  const page=await browser.newPage({viewport:{width:1440,height:950}});
+  // Defensive round-zero/paused contract fixture; idle Pause does not create this state.
+  await page.route(base+'/api/state',async route=>{
+    const response=await route.fetch();const state=await response.json();
+    assert.equal(state.patrol.round_id,0);await route.fulfill({response,json:{...state,mode:'paused'}});
+  });
+  await page.goto(base);await page.waitForFunction(()=>!document.querySelector('#start').disabled);
+  await page.locator('#patrolRounds').fill('10');assert.equal(await page.locator('#patrolRound').textContent(),'尚未开始 · 共 10 轮');
+  const poll=page.waitForResponse(response=>response.url()===base+'/api/state' && response.request().method()==='GET');
+  await page.locator('#replayPlay').click();assert.equal(await page.locator('#patrolRound').textContent(),'尚未开始 · 共 5 轮');
+  await poll;assert.equal(await page.locator('#patrolRound').textContent(),'尚未开始 · 共 5 轮');
+  await page.locator('#replayExit').click();assert.equal(await page.locator('#patrolRound').textContent(),'尚未开始 · 共 10 轮');
+  assert.equal(await page.locator('#patrolRounds').inputValue(),'10');
+  const state=await (await page.request.get(base+'/api/state')).json();assert.equal(state.patrol.config.rounds,5);assert.equal(state.patrol.round_id,0);
+  if(process.env.LAYOUT_ARTIFACTS) await page.locator('.patrol-progress').screenshot({path:path.join(process.env.LAYOUT_ARTIFACTS,'round-draft-10-after-replay.png')});
+  await page.close();
+});
+
 test('real browser preserves map editing, photos, confirmation, changing rounds, replay and reset', async()=>{
   const page=await browser.newPage({viewport:{width:1440,height:950},acceptDownloads:true});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));

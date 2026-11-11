@@ -385,7 +385,7 @@
       replayTimer = replayPoll = null;
       const hadReplay = !!replay; replay = null;
       if (hadReplay && redraw && state) viewer.replayOverlay(state, null);
-      controls();
+      renderPatrolProgress(); controls();
     }
     function pauseReplay() {
       if (!replay) return;
@@ -423,7 +423,7 @@
       if (replay.index === replay.trail.length - 1) replay.index = 0;
       replay.playing = replay.trail.length > 1;
       viewer.replayOverlay(state, replay.trail[replay.index]);
-      controls(); replayFrame(replayEpoch); return true;
+      renderPatrolProgress(); controls(); replayFrame(replayEpoch); return true;
     }
     function seekReplay(value) {
       if (!replay) return false;
