@@ -218,3 +218,26 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local AI runtime, evidence, and workstation-specific launch setup
+/evidence/
+/launcher-data/
+/launch_ai.py
+/test_launch_ai.py
+/docs/AI_LAUNCHER.md
+/docs/AI_1_7B_PLAN.md
+/models/
+/runtime/
+/cache/
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.dll
+*.exe
+*.lnk
+*.zip
+*.part
+.env.*
