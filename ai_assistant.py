@@ -126,16 +126,17 @@ def render_answer(intent, s):
     fire_rows='\n'.join(f"{f['id']} ({f['x']}, {f['y']})：{'已观察' if f['observed'] else '未观察'}。" for f in fs[:30])
     labels={'alerted':'已发现','photo_pending':'待 PNG 完成上报','photographed':'已上报 PNG 完成','acknowledged':'已人工确认照片','cleared':'已清除模拟火点'}
     case_rows='\n'.join(f"案件 {c['fire_id']}：{labels.get(c['status'],c['status'])}。" for c in cases[-30:])
-    if intent=='status': answer=status+'\n'+devices.split('\n')[0]+'\n'+fires
+    recent='尚无已完成轮次，不能把当前进度当作完成报告。'
+    if p['history']:
+        h=p['history'][-1]
+        recent=f"最近已完成第 {h['round_id']} 轮：移动 {h['steps']} 步，结束位置 {h['end_robot']}；已检查 {sum(bool(d['checked']) for d in h['devices'])}/{len(h['devices'])} 个设备；轮末模拟火点 {len(h['fires'])} 个。"
+    if intent=='status': answer=status+'\n'+devices.split('\n')[0]+'\n'+fires+'\n'+recent
     elif intent=='devices': answer=devices
     elif intent=='fires':
         answer=fires+'\n'+fire_rows+'\n'+f"当前进程案件共 {len(cases)} 条；以下最多显示最近 30 条，火点最多显示 30 条。\n"+case_rows
     elif intent=='report':
         answer='当前轮进度（非全天统计）：\n'+status+'\n'+devices+'\n'+fires
-        if p['history']:
-            h=p['history'][-1]
-            answer+=f"\n最近已完成第 {h['round_id']} 轮：移动 {h['steps']} 步，结束位置 {h['end_robot']}；已检查 {sum(bool(d['checked']) for d in h['devices'])}/{len(h['devices'])} 个设备；轮末模拟火点 {len(h['fires'])} 个。"
-        else: answer+='\n尚无已完成轮次，不能把当前进度当作完成报告。'
+        answer+='\n'+recent
         answer+='\n无跨重启历史或按自然日汇总；重置/服务重启会清空。'
     elif intent=='explain':
         answer=status+'\n'
