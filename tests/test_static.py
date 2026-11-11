@@ -1,6 +1,7 @@
 """C3 same-origin resources must not expose repository files."""
 import http.client
 import json
+from control_test_client import business_state
 from pathlib import Path
 import threading
 import unittest
@@ -84,7 +85,7 @@ class StaticResourceTests(unittest.TestCase):
         self.assertEqual(self.request('/app.js')[0], 200)
         status, _, body = self.request('/api/state')
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), self.initial)
+        self.assertEqual(business_state(json.loads(body)), self.initial)
         self.assertEqual(self.world.snapshot(), self.initial)
 
     def test_missing_file_returns_json_404(self):

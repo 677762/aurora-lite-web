@@ -8,6 +8,7 @@
 """
 
 import json
+from control_test_client import guard_headers, business_state
 import socket
 import threading
 import unittest
@@ -432,6 +433,9 @@ class IncidentHttpTests(unittest.TestCase):
 
     def request(self, path, method="GET", body=None, content_type=None):
         request = urllib.request.Request(self.url(path), data=body, method=method)
+        if method == "POST":
+            for name, value in guard_headers(self.httpd).items():
+                request.add_header(name, value)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
@@ -472,7 +476,7 @@ class IncidentHttpTests(unittest.TestCase):
 
         status, _, body = self.post_json("/api/photo/complete", payload)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["state"], state)
+        self.assertEqual(business_state(json.loads(body)["state"]), business_state(state))
 
         ack = {"scene_id": 1, "fire_id": "F1"}
         status, _, body = self.post_json("/api/fire/ack", ack)
@@ -482,7 +486,7 @@ class IncidentHttpTests(unittest.TestCase):
 
         status, _, body = self.post_json("/api/fire/ack", ack)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["state"], state)
+        self.assertEqual(business_state(json.loads(body)["state"]), business_state(state))
 
     def test_photo_complete_payload_validation(self):
         event_id = self.prepare_observed()
@@ -606,7 +610,7 @@ class IncidentHttpTests(unittest.TestCase):
         try:
             conn.request("POST", "/api/photo/complete",
                          body=json.dumps({"scene_id": 1, "event_id": event_id}).encode(),
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 200)
             self.assertEqual(json.loads(first.read())["state"]["incidents"][0]["status"],

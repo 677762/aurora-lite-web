@@ -10,6 +10,7 @@
 
 import http.client
 import json
+from control_test_client import guard_headers
 import socket
 import threading
 import unittest
@@ -403,6 +404,9 @@ class AutoInspectionHttpTests(unittest.TestCase):
 
     def request(self, path, method="GET", body=None, content_type=None):
         request = urllib.request.Request(self.url(path), data=body, method=method)
+        if method == "POST":
+            for name, value in guard_headers(self.httpd).items():
+                request.add_header(name, value)
         if content_type:
             request.add_header("Content-Type", content_type)
         try:
@@ -483,9 +487,9 @@ class AutoInspectionHttpTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["ok"], False)
         self.assertEqual(self.world.snapshot()["mode"], "idle")
 
-    def test_step_outside_running_returns_400(self):
+    def test_step_without_controller_returns_409(self):
         status, _, body = self.post_json("/api/step", {})
-        self.assertEqual(status, 400)
+        self.assertEqual(status, 409)
         payload = json.loads(body)
         self.assertFalse(payload["ok"])
         self.assertNotIn("state", payload)
@@ -516,7 +520,7 @@ class AutoInspectionHttpTests(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request("POST", "/api/start", body=b"{}",
-                         headers={"Content-Type": "application/json"})
+                         headers={**guard_headers(self.httpd), "Content-Type": "application/json"})
             first = conn.getresponse()
             self.assertEqual(first.status, 200)
             self.assertTrue(json.loads(first.read())["ok"])

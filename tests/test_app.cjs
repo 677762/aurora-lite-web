@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { validateState, drawMap, createViewer } = require('../static/app.js');
 
 function state() {
-  return { patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+  return { control: {instance_id:'server-one', revision:0, owner_id:null}, patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
     walls: [[8, 2]], obstacles: [], fires: [], path: [], target: null, target_kind: null,
     devices: [{ id: 'D1', name: '设备1', x: 3, y: 2, fault: false, checked: false }], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false,
     metrics: { steps: 0, devices_checked: 0, devices_total: 1, completion_pct: 0,
@@ -117,4 +117,12 @@ test('missing canvas support fails visibly without making a request', async () =
   assert.equal(await viewer.refresh(), false);
   assert.match(doc.getElementById('notice').textContent, /不支持 Canvas/);
   assert.equal(doc.getElementById('refreshState').disabled, true);
+});
+
+
+test('missing or malformed control metadata cannot enable a writer', () => {
+  for (const control of [undefined, null, {}, {instance_id:'x',revision:-1,owner_id:null},
+    {instance_id:'x',revision:0,owner_id:{}}, {instance_id:'',revision:0,owner_id:null}]) {
+    assert.throws(() => validateState({...state(),control}));
+  }
 });

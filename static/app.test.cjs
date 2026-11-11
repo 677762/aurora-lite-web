@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createController, mapCell } = require('./app.js');
 const snapshot = (patch = {}) => {
-  const value = ({ patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
+  const value = ({ control: {instance_id:'server-one', revision:0, owner_id:null}, patrol: {config:{mode:'single',rounds:1,fire_rule:'first_start',fire_probability:25,rest_seconds:10}, round_id:0,phase:'ready',depart_at:null,auto_requested:false,history:[],deferred_fire_ids:[]}, navigation: {waiting:false,trapped:false,blocked:[]}, scene_id: 1, width: 18, height: 12, robot: [1, 1], mode: 'idle', steps: 0,
   walls: [], obstacles: [], fires: [], path: [], target: null, target_kind: null, devices: [], logs: [], events: [], incidents: [], trail: [[1,1]], trail_truncated: false, ...patch });
   // Simulated server fixtures; production renders the supplied metrics verbatim.
   if (!Object.hasOwn(patch, 'metrics')) value.metrics = {
@@ -20,7 +20,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 const flush = async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); };
 const patrol = (patch = {}) => ({config: {mode:'cycle', rounds:3, fire_rule:'per_round', fire_probability:25, rest_seconds:10},
   round_id:1, phase:'active', depart_at:null, auto_requested:true, history:[], deferred_fire_ids:[], ...patch});
-function setup(fetchApi) {
+function setup(fetchApi, options = {}) {
   const ids = new Map(), keys = {}, timers = new Map(); let seq = 0;
   const ctxCalls = [];
   const ctx = new Proxy({}, { get: (_, key) => key === 'fail' ? undefined : (...args) => ctxCalls.push([key, ...args]) });
@@ -36,6 +36,7 @@ function setup(fetchApi) {
     createElement: element, querySelectorAll: () => dirs, addEventListener(type, fn) { keys[type] = fn; } };
   const calls = [];
   const app = createController(doc, (path, options) => { calls.push([path, options]); return fetchApi(path, options); }, {
+    clientId: 'tab-a', ...options,
     setTimer(fn, ms) { const id = ++seq; timers.set(id, { fn, ms }); return id; }, clearTimer(id) { timers.delete(id); }
   });
   const tick = async (ms = 400) => {
@@ -231,16 +232,19 @@ test('pause cancels waiting timer; complete response stops without another step'
   await h.app.start(); await flush(); await h.tick();
   assert.equal(h.doc.getElementById('mode').textContent, '已完成'); assert.equal(h.timers.size, 0);
 });
-test('all mutations share one queue; reset then pause responses cannot overwrite the final state', async () => {
-  const reset = deferred();
-  const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : path === '/api/reset' ? reset.promise :
-    reply(snapshot({ scene_id: 2, mode: 'paused', steps: 3 })));
+test('a pause queued behind reset cannot retarget the new scene before it is displayed', async () => {
+  const reset = deferred(); let current = snapshot();
+  const h = setup(async path => {
+    if (path === '/api/reset') { await reset.promise; current = snapshot({scene_id:2}); }
+    return reply(current, path !== '/api/state');
+  });
   await h.app.refresh(); await flush();
   const r = h.app.reset(); await flush(); const p = h.app.pause(); await flush();
   assert.equal(h.calls.at(-1)[0], '/api/reset');
-  reset.resolve(reply(snapshot({ scene_id: 2 }))); await Promise.all([r, p]); await flush();
-  assert.deepEqual(h.calls.map(([path]) => path), ['/api/state', '/api/reset', '/api/pause']);
-  assert.equal(h.doc.getElementById('steps').textContent, '3');
+  reset.resolve(); await Promise.all([r, p]); await flush();
+  assert.deepEqual(h.calls.map(([path]) => path), ['/api/state', '/api/reset', '/api/state']);
+  assert.equal(h.doc.getElementById('steps').textContent, '0');
+  assert.match(h.doc.getElementById('mapHint').textContent, /场景 2/);
 });
 test('keyboard filters repeats, modifiers, editable targets and running state', async () => {
   const h = setup(async path => path === '/api/state' ? reply(snapshot(), false) : reply(snapshot()));
@@ -1093,8 +1097,245 @@ test('five-round defaults load and reset; single mode remains selectable', async
   assert.equal(value('fireRule'), 'per_round'); assert.equal(value('restSeconds'), '6');
   h.doc.getElementById('patrolMode').value = 'single'; h.doc.getElementById('patrolMode').change();
   assert.equal(value('patrolRounds'), '1'); assert.equal(value('fireRule'), 'first_start');
+  assert.equal(h.doc.getElementById('patrolRounds').disabled, true);
   h.doc.getElementById('patrolMode').value = 'cycle'; h.doc.getElementById('patrolMode').change();
   assert.equal(value('patrolRounds'), '5'); assert.equal(value('fireRule'), 'per_round');
+  assert.equal(h.doc.getElementById('patrolRounds').disabled, false);
   await h.app.reset(); await flush();
   assert.equal(value('patrolRounds'), '5'); assert.equal(value('restSeconds'), '6');
+});
+
+
+for (const phase of ['fetch', 'json']) test(`state ${phase} timeout aborts the read, releases refresh and ignores a late response`, async () => {
+  const hung = deferred(); let first = true, signal;
+  const h = setup(async (path, options) => {
+    assert.equal(path, '/api/state');
+    if (!first) return reply(snapshot({ steps: 7 }), false);
+    signal = options.signal;
+    return phase === 'fetch' ? hung.promise : { ok: true, json: () => hung.promise };
+  });
+  let settled = false;
+  const refresh = h.app.refresh().then(result => { settled = true; return result; });
+  await flush(); await h.tick(8000); await flush();
+  assert.equal(signal?.aborted, true, 'a timed out read is actively aborted');
+  assert.equal(settled, true, 'timeout releases the controller queue even if fetch ignores abort');
+  assert.equal(await refresh, false);
+  assert.equal(h.calls.length, 1, 'a timed out read waits for explicit retry');
+  assert.equal(h.doc.getElementById('refreshState').disabled, false);
+  assert.match(h.doc.getElementById('notice').textContent, /超时/);
+  first = false; assert.equal(await h.app.refresh(), true); await flush();
+  hung.resolve(phase === 'fetch' ? reply(snapshot({ steps: 2 }), false) : snapshot({ steps: 2 }));
+  await flush();
+  assert.equal(h.doc.getElementById('steps').textContent, '7', 'late read cannot overwrite the retry');
+  assert.equal(h.timers.size, 0);
+});
+
+test('a hung recovery GET releases the queue without retrying an uncertain mutation', async () => {
+  let reads = 0, recoverSignal, hang = true;
+  const h = setup(async (path, options) => {
+    if (path === '/api/move') throw new TypeError('connection lost after send');
+    assert.equal(path, '/api/state'); reads++;
+    if (reads > 1 && hang) { recoverSignal = options.signal; return new Promise(() => {}); }
+    return reply(snapshot({steps: reads > 1 ? 1 : 0}), false);
+  });
+  await h.app.refresh(); await flush();
+  let settled = false;
+  const moving = h.app.move('right').then(result => { settled = true; return result; });
+  await flush(); await h.tick(8000); await flush();
+  assert.equal(recoverSignal?.aborted, true);
+  assert.equal(settled, true);
+  assert.equal(await moving, false);
+  assert.equal(h.doc.getElementById('refreshState').disabled, false);
+  assert.equal(h.calls.filter(([path]) => path === '/api/move').length, 1);
+  hang = false; assert.equal(await h.app.refresh(), true); await flush();
+  assert.equal(h.doc.getElementById('steps').textContent, '1');
+  assert.equal(h.calls.filter(([path]) => path === '/api/move').length, 1);
+});
+
+test('every mutation carries the observed instance scene revision and per-page client', async () => {
+  let current = snapshot({control:{instance_id:'server-one',revision:4,owner_id:null}});
+  const h = setup(async (path, options) => {
+    if (path !== '/api/state') {
+      assert.equal(options.headers['X-Aurora-Instance'], 'server-one');
+      assert.equal(options.headers['X-Aurora-Scene'], '1');
+      assert.equal(options.headers['X-Aurora-Revision'], String(current.control.revision));
+      assert.equal(options.headers['X-Aurora-Client'], 'tab-a');
+      current = snapshot({control:{...current.control,revision:current.control.revision+1}});
+    }
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh();
+  assert.equal(await h.app.move('right'), true); await flush();
+  assert.equal(await h.app.obstacle(2,2), true); await flush();
+  assert.equal(h.calls.length, 3);
+});
+
+test('another controller makes this page read-only until an explicit pause releases it', async () => {
+  let current = snapshot({mode:'running',control:{instance_id:'server-one',revision:3,owner_id:'tab-b'}});
+  const h = setup(async path => {
+    if (path === '/api/pause') current = snapshot({mode:'paused',control:{instance_id:'server-one',revision:4,owner_id:null}});
+    return reply(current, path !== '/api/state');
+  });
+  await h.app.refresh(); await flush();
+  assert.equal(h.doc.getElementById('start').disabled, true);
+  assert.equal(h.doc.getElementById('fireControls').disabled, true);
+  assert.equal(await h.app.start(), false);
+  assert.equal(await h.app.obstacle(2,2), false);
+  assert.equal(h.calls.length, 1);
+  assert.match(h.doc.getElementById('notice').textContent, /其他页面/);
+  assert.equal(await h.app.pause(), true); await flush();
+  assert.equal(h.doc.getElementById('start').disabled, false);
+});
+
+test('a rejected stale mutation only refreshes and never retries or restarts automatically', async () => {
+  let reads=0;
+  const h = setup(async path => path === '/api/state'
+    ? reply(snapshot({scene_id:++reads, control:{instance_id:'server-one',revision:reads,owner_id:null}}),false)
+    : {ok:false,status:409,json:async()=>({ok:false,message:'场景或状态已变化'})});
+  await h.app.refresh(); assert.equal(await h.app.start(),false); await flush();
+  assert.deepEqual(h.calls.map(([path])=>path), ['/api/state','/api/start','/api/state']);
+  assert.match(h.doc.getElementById('mapHint').textContent, /场景 2/);
+  assert.equal(h.timers.size,0);
+});
+
+test('service restart with reused scene IDs clears prior photos and detached fault actions', async () => {
+  let value = snapshot({devices:[{id:'D1',name:'设备1',x:3,y:2,fault:false,checked:false}]});
+  const h = setup(async path => reply(value, path !== '/api/state'));
+  await h.app.refresh(); await flush();
+  const oldFault = h.doc.getElementById('devices').children[0].children[2];
+  value=fireState({devices:value.devices}); await h.app.refresh(); await flush();
+  assert.equal(photos(h).length, 1);
+  value=snapshot({devices:value.devices,control:{instance_id:'server-two',revision:0,owner_id:null}});
+  await h.app.refresh(); await flush();
+  assert.equal(photos(h).length, 0);
+  const count=h.calls.length; await oldFault.click(); await flush();
+  assert.equal(h.calls.length,count);
+});
+
+test('two controllers against real HTTP cannot drive a reset scene from an old tab', {timeout:15000}, async t => {
+  const {spawn} = require('node:child_process');
+  const path = require('node:path');
+  const child = spawn('python', ['-B','-u','-c',
+    'from server import World,create_server; w=World(); w.configure_patrol("single",1,"off",0,0); s=create_server(port=0,world=w); print(s.server_address[1],flush=True); s.serve_forever()'],
+    {cwd:path.resolve(__dirname,'..'),stdio:['ignore','pipe','pipe']});
+  t.after(() => { child.kill(); });
+  let errors=''; child.stderr.on('data', chunk=>{errors+=chunk;});
+  const port = await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('server startup timed out '+errors)),5000);
+    child.once('error', error=>{clearTimeout(timer);reject(error);});
+    child.once('exit', code=>{clearTimeout(timer);reject(Error(`server exited ${code}: ${errors}`));});
+    child.stdout.once('data', data=>{clearTimeout(timer);resolve(Number(String(data).trim()));});
+  });
+  assert.ok(Number.isInteger(port) && port>0);
+  const base=`http://127.0.0.1:${port}`;
+  const a=setup((url,options)=>fetch(base+url,options),{clientId:'real-tab-a'});
+  const b=setup((url,options)=>fetch(base+url,options),{clientId:'real-tab-b'});
+  await Promise.all([a.app.refresh(),b.app.refresh()]); await flush();
+  assert.equal(await a.app.start(),true); await flush();
+  assert.equal(await b.app.start(),false); await flush();
+  assert.match(b.doc.getElementById('notice').textContent,/其他页面/);
+  assert.equal(await b.app.reset(),true); await flush();
+  assert.equal(await b.app.start(),true); await flush();
+  await a.tick();
+  const deadline=Date.now()+5000;
+  while (!/场景 2/.test(a.doc.getElementById('mapHint').textContent) && Date.now()<deadline) {
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.match(a.doc.getElementById('mapHint').textContent,/场景 2/);
+  const actual=await (await fetch(base+'/api/state')).json();
+  assert.equal(actual.scene_id,2);
+  assert.equal(actual.steps,0);
+  assert.deepEqual(actual.robot,[1,1]);
+  assert.equal(actual.control.owner_id,'real-tab-b');
+  assert.equal(a.timers.size,0);
+  assert.equal(a.doc.getElementById('start').disabled,true);
+  assert.equal(await b.app.pause(),true);
+});
+
+for (const nextOwner of ['tab-b', null]) test(`waiting poll stops immediately when controller changes to ${nextOwner}`, async () => {
+  let reads=0;
+  const h=setup(async path=>{
+    if(path==='/api/state') reads++;
+    return reply(snapshot({mode:'paused',navigation:blockedNavigation,
+      control:{instance_id:'server-one',revision:reads,owner_id:reads>1?nextOwner:path==='/api/start'?'tab-a':null}}),path!=='/api/state');
+  });
+  await h.app.refresh(); await h.app.start(); await flush();
+  await h.tick(1000); await flush();
+  assert.equal(h.timers.size,0);
+  assert.match(h.doc.getElementById('notice').textContent,/控制|调度已停止/);
+  assert.equal(h.calls.filter(([path])=>path==='/api/step').length,0);
+});
+
+test('a local start cancelled before dispatch never reaches the server', async () => {
+  const h=setup(async path=>reply(snapshot(),path!=='/api/state'));
+  await h.app.refresh(); await flush();
+  const starting=h.app.start(), pausing=h.app.pause();
+  assert.equal(await starting,false); assert.equal(await pausing,true); await flush();
+  assert.deepEqual(h.calls.map(([path])=>path),['/api/state','/api/pause']);
+  assert.equal(h.timers.size,0);
+});
+
+
+for (const staleRounds of ['5', '']) test(`single start normalizes stale round input ${JSON.stringify(staleRounds)} before posting`, async () => {
+  let config = {mode:'cycle', rounds:5, fire_rule:'per_round', fire_probability:25, rest_seconds:6};
+  const h = setup(async (path, options) => {
+    if (path === '/api/patrol/config') config = JSON.parse(options.body);
+    return reply(snapshot({mode:path === '/api/start' ? 'running':'idle',
+      patrol:patrol({config, round_id:path === '/api/start' ? 1:0, phase:path === '/api/start' ? 'active':'ready'})}), path !== '/api/state');
+  });
+  await h.app.refresh();
+  // Simulate a restored/programmatically selected value without a change event.
+  h.doc.getElementById('patrolMode').value = 'single';
+  h.doc.getElementById('patrolRounds').value = staleRounds;
+  assert.equal(await h.app.start(), true);
+  assert.deepEqual(h.calls.map(([url]) => url), ['/api/state','/api/patrol/config','/api/start']);
+  assert.equal(config.mode, 'single'); assert.equal(config.rounds, 1);
+  assert.equal(h.doc.getElementById('patrolRounds').value, '1');
+  assert.equal(h.doc.getElementById('patrolRounds').disabled, true);
+  await h.app.pause();
+});
+
+test('mode input updates single round controls before the change event', async () => {
+  const config = {mode:'cycle', rounds:5, fire_rule:'per_round', fire_probability:25, rest_seconds:6};
+  const h = setup(async () => reply(snapshot({patrol:patrol({config, round_id:0, phase:'ready'})}), false));
+  await h.app.refresh();
+  const mode = h.doc.getElementById('patrolMode'); mode.value = 'single';
+  if (mode.input) mode.input();
+  assert.equal(h.doc.getElementById('patrolRounds').value, '1');
+  assert.equal(h.doc.getElementById('patrolRounds').disabled, true);
+  mode.value = 'cycle'; mode.input();
+  assert.equal(h.doc.getElementById('patrolRounds').value, '5');
+  assert.equal(h.doc.getElementById('patrolRounds').disabled, false);
+});
+
+
+test('single mode with an uncommitted selector change starts against real HTTP', {timeout:15000}, async t => {
+  const {spawn} = require('node:child_process');
+  const path = require('node:path');
+  const child = spawn('python', ['-B','-u','-c',
+    'from server import create_server; s=create_server(port=0); print(s.server_address[1],flush=True); s.serve_forever()'],
+    {cwd:path.resolve(__dirname,'..'),stdio:['ignore','pipe','pipe']});
+  t.after(() => { child.kill(); });
+  let errors=''; child.stderr.on('data', chunk=>{errors+=chunk;});
+  const port = await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('server startup timed out '+errors)),5000);
+    child.once('error', error=>{clearTimeout(timer);reject(error);});
+    child.once('exit', code=>{clearTimeout(timer);reject(Error(`server exited ${code}: ${errors}`));});
+    child.stdout.once('data', data=>{clearTimeout(timer);resolve(Number(String(data).trim()));});
+  });
+  assert.ok(Number.isInteger(port) && port>0);
+  const base=`http://127.0.0.1:${port}`;
+  const h=setup((url,options)=>fetch(base+url,options),{clientId:'single-mode-tab'});
+  await h.app.refresh();
+  assert.equal(h.doc.getElementById('patrolRounds').value,'5');
+  h.doc.getElementById('patrolMode').value='single';
+  assert.equal(await h.app.start(),true);
+  const actual=await (await fetch(base+'/api/state')).json();
+  assert.equal(actual.patrol.config.mode,'single');
+  assert.equal(actual.patrol.config.rounds,1);
+  assert.equal(actual.patrol.round_id,1);
+  assert.equal(actual.mode,'running');
+  assert.equal(actual.control.owner_id,'single-mode-tab');
+  assert.equal(h.doc.getElementById('patrolRounds').value,'1');
+  assert.equal(await h.app.pause(),true);
 });
