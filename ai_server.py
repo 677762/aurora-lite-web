@@ -6,23 +6,32 @@ from urllib.parse import urlsplit
 import server
 import ai_assistant as ai
 
-ASSETS={'/assistant.js':('assistant.js','text/javascript'),'/assistant.css':('assistant.css','text/css')}
+ASSETS={'/':('ai.html','text/html'),'/index.html':('ai.html','text/html'),
+        '/assistant.js':('assistant.js','text/javascript'),'/assistant.css':('assistant.css','text/css')}
 
 class AIHandler(server._AuroraHandler):
     def _serve(self, *, head_only):
         path=urlsplit(self.path).path
         if path not in ASSETS:
             return super()._serve(head_only=head_only)
-        if self._reject_body(head_only=head_only): return
-        name,mime=ASSETS[path]
-        data=(server.STATIC_ROOT/name).read_bytes()
-        self.send_response(200)
-        self.send_header('Content-Type',mime+'; charset=utf-8')
-        self.send_header('Content-Length',str(len(data)))
-        self.send_header('Cache-Control','no-store')
-        self.send_header('X-Content-Type-Options','nosniff')
-        self.end_headers()
-        if not head_only: self.wfile.write(data)
+        self._response_started=False
+        try:
+            if self._reject_body(head_only=head_only): return
+            name,mime=ASSETS[path]
+            try:
+                data=(server.STATIC_ROOT/name).read_bytes()
+            except FileNotFoundError:
+                return self._error(404,'资源不存在。',with_body=not head_only)
+            self._response_started=True
+            self.send_response(200)
+            self.send_header('Content-Type',mime+'; charset=utf-8')
+            self.send_header('Content-Length',str(len(data)))
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.end_headers()
+            if not head_only: self.wfile.write(data)
+        except Exception:
+            self._server_error(head_only=head_only)
 
     def do_POST(self):
         if urlsplit(self.path).path!='/api/assistant': return super().do_POST()

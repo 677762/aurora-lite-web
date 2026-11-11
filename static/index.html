@@ -3,11 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AURORA Lite · AI 1.7B 实验版</title>
+  <title>AURORA Lite · 智能巡检教学仿真</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
-  <link rel="stylesheet" href="/assistant.css">
-  <script src="/assistant.js" defer></script>
 </head>
 <body>
   <a href="#main">跳到主要内容</a>
@@ -129,17 +127,6 @@
         </dl>
         <p id="metricsHint" hidden class="hint">指标由后端记录，刷新和回放不增加计数。拍照请求数统计当前已观察火点，不代表 PNG 生成成功；清除对应火点后会减少。重置场景后重新统计。</p>
       </section>
-    <section class="card" id="assistantCard" aria-labelledby="assistantTitle">
-      <h2 id="assistantTitle">本地 AI 巡检问答 · 只读实验</h2>
-      <p class="hint">Qwen3-1.7B 只识别问题意图，Python 从权威快照整理事实。不是通用聊天，也不能控制机器人。模型不可用时会明确报错。</p>
-      <form id="assistantForm">
-        <label for="assistantQuestion">想了解什么？</label>
-        <textarea id="assistantQuestion" maxlength="500" rows="2" placeholder="例如：哪些设备有模拟故障？为什么等待？最近完成一轮的报告？" required></textarea>
-        <div class="assistant-row"><button id="assistantSend" type="submit">询问本地助手</button><button id="assistantCancel" type="button" disabled>取消等待</button></div>
-      </form>
-      <p id="assistantSource">仅访问本机模型，不发送到外部 API。</p>
-      <div id="assistantAnswer" role="status" aria-live="polite">回答会标注场景、轮次、修订和快照时间。教学仿真没有真实温度、电量或摄像头数据。</div>
-    </section>
     <section class="card" aria-labelledby="roundHistoryTitle">
         <h2 id="roundHistoryTitle">每轮巡检结果</h2>
         <div id="roundHistory"><p class="empty">尚无已完成轮次。</p></div>
