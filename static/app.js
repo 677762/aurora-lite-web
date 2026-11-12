@@ -287,21 +287,15 @@
     return 0;
   }
 
-  function drawVehicle(ctx, state, colors, angle) {
-    const [x, y] = state.robot;
-    const onDevice = state.devices.some(item => item.x === x && item.y === y);
+  function drawVehicle(ctx, state, colors, angle, position = state.robot) {
+    const [x, y] = position;
     ctx.save();
     try {
-      // Keep the full preview silhouette within one cell. At a device, use the
-      // lower part of the cell so the existing ID above it remains readable.
-      ctx.translate(x * CELL + 20, y * CELL + (onDevice ? 26 : 20));
+      // One fixed scale fits the entire rotating footprint inside a cell.
+      // Checkpoint labels are separate callouts, never a vehicle transform.
+      ctx.translate(x * CELL + 20, y * CELL + 20);
       ctx.rotate(angle);
-      // Fit the rotating silhouette inside its cell, including at diagonal
-      // animation frames; keep the device label's reserved strip untouched.
-      const c = Math.abs(Math.cos(angle)), s = Math.abs(Math.sin(angle));
-      const extent = Math.max(11*c + 18*s, 18*c + 11*s, 15*(c+s)) + .5;
-      const scale = Math.min(onDevice ? .6 : 1, (onDevice ? 11.2 : 19.2) / extent);
-      if (scale !== 1) ctx.scale(scale, scale);
+      ctx.scale(.88, .88);
       ctx.setLineDash([]);
       ctx.lineCap = 'round';
       const rounded = (x, y, w, h, radius, fill, edge = null, width = 1) => {
@@ -320,7 +314,8 @@
       ctx.beginPath(); ctx.moveTo(-6, 6); ctx.lineTo(6, 6);
       ctx.moveTo(-6, 10); ctx.lineTo(6, 10); ctx.stroke();
       ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(-6, -15); ctx.lineTo(6, -15); ctx.stroke();
+      // The nose is local -Y: a high-contrast forward chevron above the window.
+      ctx.beginPath(); ctx.moveTo(-4, -14); ctx.lineTo(0, -17); ctx.lineTo(4, -14); ctx.stroke();
       ctx.beginPath(); ctx.arc(0, 2, 3.5, 0, Math.PI * 2);
       ctx.fillStyle = colors.car; ctx.fill();
       ctx.strokeStyle = detail; ctx.lineWidth = 1; ctx.stroke();
@@ -329,7 +324,7 @@
     } finally { ctx.restore(); }
   }
 
-  function drawMap(ctx, state, visualAngle) {
+  function drawMap(ctx, state, visualAngle, visualPosition = state.robot) {
     const colors = typeof window !== 'undefined' && window.AuroraThemePalette ||
       (typeof module !== 'undefined' && module.exports.themeMotion?.paletteAt(0));
     validateState(state);
@@ -365,10 +360,14 @@
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillStyle = colors['label']; ctx.font = 'bold 10px sans-serif';
       ctx.fillText('起点', CELL + 20, CELL + 9, 32);
+      const occupiedDevices = [];
       for (const item of state.devices) {
         const x = item.x * CELL, y = item.y * CELL;
         ctx.fillStyle = item.fault ? colors['alert-fill'] : item.checked ? colors['soft'] : colors['marker'];
         ctx.fillRect(x + 3, y + 2, 34, 36);
+        if (Math.abs(visualPosition[0] - item.x) < .9 && Math.abs(visualPosition[1] - item.y) < .9) {
+          occupiedDevices.push(item); continue;
+        }
         ctx.fillStyle = item.fault ? '#ffffff' : colors['tag-ink']; ctx.font = 'bold 11px sans-serif';
         ctx.fillText(item.id, x + 20, y + 9, 32);
         ctx.font = 'bold 14px sans-serif';
@@ -382,7 +381,28 @@
         ctx.strokeStyle = colors['alert-edge']; ctx.lineWidth = 2; ctx.stroke();
         ctx.fillStyle = fire.observed ? colors['map-alert'] : '#ffffff'; ctx.font = 'bold 14px sans-serif'; ctx.fillText('!', x, y);
       }
-      drawVehicle(ctx, state, colors, Number.isFinite(visualAngle) ? visualAngle : vehicleAngle(state));
+      drawVehicle(ctx, state, colors, Number.isFinite(visualAngle) ? visualAngle : vehicleAngle(state), visualPosition);
+      for (const item of occupiedDevices) {
+        // Put the ID and status just outside the occupied cell. Do not cover the
+        // car's nose, alter its center, or shrink it to make room for a label.
+        const centerX = item.x * CELL + 20, centerY = item.y * CELL + 20;
+        const carX = visualPosition[0] * CELL + 20, carY = visualPosition[1] * CELL + 20;
+        const candidates = [
+          [centerX, centerY - 27, centerX, centerY - 19],
+          [centerX, centerY + 27, centerX, centerY + 19],
+          [centerX + 40, centerY, centerX + 19, centerY],
+          [centerX - 40, centerY, centerX - 19, centerY]
+        ];
+        const [x, y, anchorX, anchorY] = candidates.find(([x, y]) =>
+          x - 18 >= 0 && x + 18 <= 720 && y - 6 >= 0 && y + 6 <= 480 &&
+          (x + 18 < carX - 19.2 || x - 18 > carX + 19.2 || y + 6 < carY - 19.2 || y - 6 > carY + 19.2));
+        ctx.strokeStyle = colors['marker-line']; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(anchorX, anchorY); ctx.lineTo(x, y); ctx.stroke();
+        ctx.fillStyle = colors.map; ctx.fillRect(x - 18, y - 6, 36, 12);
+        ctx.fillStyle = item.fault ? colors['map-alert'] : colors.label;
+        ctx.font = 'bold 10px sans-serif';
+        ctx.fillText(`${item.id} ${item.fault ? '!' : item.checked ? '✓' : '·'}`, x, y, 34);
+      }
     } finally { ctx.restore(); }
   }
 
@@ -398,22 +418,34 @@
     const cancelFrame = view?.cancelAnimationFrame?.bind(view);
     const now = () => view?.performance?.now?.() ?? Date.now();
     const reducedMotion = view?.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const turnDuration = 220;
-    let displayedState = null, displayedAngle = 0, turn = null;
-    let frame = null, frameVersion = 0, overlayPosition = null;
+    const turnDuration = 220, moveDuration = 160;
+    let displayedState = null, displayedAngle = 0, displayedPosition = null, motion = null;
+    let frame = null, frameVersion = 0, overlayPosition = null, mapDescription = '';
     const angleDelta = (from, to) => Math.atan2(Math.sin(to-from), Math.cos(to-from));
-    const angleAt = (motion, time) => {
-      const t = Math.max(0, Math.min(1, (time-motion.start)/turnDuration));
-      return motion.from + motion.delta * t*t*(3-2*t);
-    };
-    function cancelTurn() {
+    const ease = t => { t = Math.max(0, Math.min(1, t)); return t*t*(3-2*t); };
+    function poseAt(segment, time) {
+      const elapsed = Math.max(0, time - segment.start);
+      const turnProgress = segment.turnMs ? ease(elapsed / segment.turnMs) : 1;
+      const moveProgress = ease((elapsed - segment.turnMs) / moveDuration);
+      return { angle: turnProgress === 1 ? segment.target : segment.fromAngle + segment.delta * turnProgress,
+        position: segment.from.map((n, i) => n + (segment.to[i] - n) * moveProgress) };
+    }
+    function cancelFrameOnly() {
       frameVersion++;
       if (frame !== null) cancelFrame?.(frame);
-      frame = null; turn = null;
+      frame = null;
+    }
+    function finishMotion() {
+      const finished = motion; motion = null; finished?.resolve();
+    }
+    function describeMap() {
+      byId('mapDescription').textContent = mapDescription + (motion
+        ? ' 车体正在播放已确认一步的转向/移动过渡；坐标与指标显示后端快照。' : ' 车头为车窗前的尖角标记。');
     }
     function paintMap() {
       if (!displayedState) return;
-      drawMap(ctx, displayedState, displayedAngle);
+      drawMap(ctx, displayedState, displayedAngle, displayedPosition);
+      describeMap();
       if (!overlayPosition) return;
       ctx.save();
       try {
@@ -423,23 +455,46 @@
         ctx.setLineDash([4, 3]); ctx.strokeRect(overlayPosition[0] * CELL + 5, overlayPosition[1] * CELL + 5, 30, 30);
       } finally { ctx.restore(); }
     }
-    function repaint() {
-      if (turn) displayedAngle = angleAt(turn, now());
+    function sampleMotion(time) {
+      if (!motion) return false;
+      const pose = poseAt(motion, time);
+      displayedAngle = pose.angle; displayedPosition = pose.position;
+      return time >= motion.start + motion.turnMs + moveDuration;
+    }
+    function advanceMotion(time) {
+      const complete = sampleMotion(time);
       paintMap();
+      // A movement is finished only after its final frame actually painted.
+      if (complete) { cancelFrameOnly(); finishMotion(); describeMap(); }
+    }
+    function failMotion(error) {
+      cancelFrameOnly();
+      const failed = motion; motion = null;
+      if (displayedState) {
+        displayedAngle = vehicleAngle(displayedState); displayedPosition = [...displayedState.robot];
+      }
+      failed?.reject(error);
+      showError('地图动画绘制失败，已停止过渡');
+    }
+    function repaint() {
+      try { advanceMotion(now()); }
+      catch (error) { if (motion) failMotion(error); else throw error; }
     }
     function stopMotion() {
-      if (!turn) return;
-      cancelTurn(); displayedAngle = vehicleAngle(displayedState); paintMap();
+      if (!motion) return;
+      cancelFrameOnly(); finishMotion();
+      displayedAngle = vehicleAngle(displayedState); displayedPosition = [...displayedState.robot];
+      try { paintMap(); }
+      catch { showError('地图绘制失败，已停止过渡'); }
     }
-    function queueTurn() {
+    function queueMotion() {
       const version = frameVersion;
       frame = requestFrame(time => {
-        if (version !== frameVersion || !turn) return;
+        if (version !== frameVersion || !motion) return;
         frame = null;
-        displayedAngle = angleAt(turn, time);
-        if (time >= turn.start + turnDuration) { displayedAngle = turn.target; turn = null; }
-        paintMap();
-        if (turn) queueTurn();
+        try { advanceMotion(time); }
+        catch (error) { failMotion(error); }
+        if (motion) queueMotion();
       });
     }
     doc.addEventListener?.('visibilitychange', () => { if (doc.hidden) stopMotion(); });
@@ -465,18 +520,33 @@
       if (!bufferCtx) throw new Error('浏览器无法绘制地图');
       validateState(state);
       const time = now(), target = vehicleAngle(state);
-      const current = turn ? angleAt(turn, time) : displayedAngle;
       const moved = displayedState && state.robot.some((n, i) => n !== displayedState.robot[i]);
       const mayAnimate = !snapMotion && displayedState && sameScene(displayedState, state) && requestFrame &&
         !doc.hidden && !reducedMotion?.matches && !overlayPosition && state.steps >= displayedState.steps &&
         (state.mode !== 'paused' || manualMove);
-      let nextTurn = null;
-      if (mayAnimate && (moved || turn) && Math.abs(angleDelta(current, target)) > 1e-6) {
-        nextTurn = turn && Math.abs(angleDelta(turn.target, target)) < 1e-6 ? turn :
-          { from: current, delta: angleDelta(current, target), target, start: time };
+      let nextMotion = null;
+      if (mayAnimate && !moved && motion && state.steps === displayedState.steps) {
+        nextMotion = motion;
+      } else if (mayAnimate && moved && !motion && state.steps === displayedState.steps + 1) {
+        const from = displayedState.robot, to = state.robot;
+        const trail = state.trail, previous = trail[trail.length - 2], last = trail[trail.length - 1];
+        const adjacent = Math.abs(to[0]-from[0]) + Math.abs(to[1]-from[1]) === 1;
+        // Animate only a confirmed cardinal step, never infer a route across
+        // skipped snapshots or from a planned path. Newer out-of-band movement
+        // during a segment snaps to truth instead of cutting a diagonal corner.
+        if (adjacent && previous?.every((n, i) => n === from[i]) && last.every((n, i) => n === to[i])) {
+          const delta = angleDelta(displayedAngle, target);
+          let resolve, reject;
+          const done = new Promise((finish, fail) => { resolve = finish; reject = fail; });
+          // Standalone viewers also report frame failures, without an unhandled
+          // rejection; controllers still await the original promise below.
+          done.catch(() => {});
+          nextMotion = { from: [...from], to: [...to], fromAngle: displayedAngle, delta, target, start: time,
+            turnMs: Math.abs(delta) < 1e-6 ? 0 : turnDuration, done, resolve, reject };
+        }
       }
-      const angle = nextTurn ? angleAt(nextTurn, time) : target;
-      drawMap(bufferCtx, state, angle);
+      const pose = nextMotion ? poseAt(nextMotion, time) : { angle: target, position: [...state.robot] };
+      drawMap(bufferCtx, state, pose.angle, pose.position);
       const cards = state.devices.map(device => {
         const card = doc.createElement('div'); card.className = 'device-state';
         const title = doc.createElement('strong'); title.textContent = device.id + ' · ' + device.name;
@@ -512,14 +582,16 @@
       byId('metricReplans').textContent = String(m.replans);
       byId('metricsStatus').textContent = `场景 ${state.scene_id} · 后端当前快照。回放只展示历史位置，指标保持真实状态。`;
       byId('target').textContent = state.target === null ? '无' : state.target_kind === 'home' ? '返回初始位置' : `${state.target_kind === 'fire' ? '火点' : '设备'} ${state.target}`;
-      byId('mapDescription').textContent = `机器人坐标 (${state.robot.join(', ')})；固定墙 ${state.walls.length} 格、障碍 ${state.obstacles.length} 格、火点 ${state.fires.length} 个。坐标从左上角 (0, 0) 起。火点始终禁行。`;
+      mapDescription = `机器人坐标 (${state.robot.join(', ')})；固定墙 ${state.walls.length} 格、障碍 ${state.obstacles.length} 格、火点 ${state.fires.length} 个。坐标从左上角 (0, 0) 起。火点始终禁行。`;
       byId('mapHint').textContent = `18 列 × 12 行 · 场景 ${state.scene_id} · 已读取后端快照`;
       byId('previewNotice').textContent = '地图已接入 Python 真实状态；按“刷新状态”读取最新快照。巡检控制等后续功能尚未接入。';
       byId('notice').textContent = '状态读取成功。当前仅展示快照，控制按钮尚未接入。';
       hasSnapshot = true;
-      cancelTurn(); displayedState = state; displayedAngle = angle; overlayPosition = null;
-      turn = nextTurn;
-      if (turn) queueTurn();
+      cancelFrameOnly();
+      if (motion !== nextMotion) finishMotion();
+      displayedState = state; displayedAngle = pose.angle; displayedPosition = pose.position; overlayPosition = null;
+      motion = nextMotion; describeMap();
+      if (motion) queueMotion();
     }
 
     function refresh() {
@@ -548,11 +620,12 @@
     }
     if (bindRefresh) button.addEventListener('click', refresh);
     function replayOverlay(state, position) {
-      cancelTurn(); displayedState = state; displayedAngle = vehicleAngle(state);
+      cancelFrameOnly(); finishMotion(); displayedState = state;
+      displayedAngle = vehicleAngle(state); displayedPosition = [...state.robot];
       overlayPosition = position ? [...position] : null;
       paintMap();
     }
-    return { refresh, render, showError, replayOverlay, repaint, stopMotion };
+    return { refresh, render, showError, replayOverlay, repaint, stopMotion, whenMotionSettled: () => motion?.done || Promise.resolve() };
   }
 
   function createPhotoGallery(doc, onRetry) {
@@ -1015,7 +1088,10 @@
           stop(); applyResponse(value, '轮次已在其他页面变化，已停止本页调度；点击开始接续。'); return false;
         }
         const applied = applyResponse(value);
-        if (!applied || !report || replay) return applied;
+        if (!applied) return false;
+        await viewer.whenMotionSettled();
+        if (token !== epoch) return false;
+        if (!report || replay) return applied;
         return reportPhotos(token);
       } catch (error) {
         if (token !== epoch) return false;
@@ -1029,7 +1105,7 @@
         try {
           const actual = await request('/api/state', undefined, failedEpoch);
           if (failedEpoch !== epoch) return false;
-          applyResponse(actual, `${message}；已刷新实际状态，自动循环保持停止。`);
+          apply(actual, `${message}；已刷新实际状态，自动循环保持停止。`, { snapMotion: true });
         } catch {
           if (failedEpoch === epoch) viewer.showError(message + '；无法刷新实际状态，自动循环已停止');
         }

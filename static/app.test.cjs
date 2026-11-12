@@ -1492,7 +1492,7 @@ for (const action of ['pause','reset']) test(`controller ${action} cancels the t
     if(path==='/api/'+action)return finish.promise;
     return reply(path==='/api/move'?moved:first,path!=='/api/state');
   },{defaultView:view});
-  await h.app.refresh();await h.app.move('right');
+  await h.app.refresh();const moving=h.app.move('right');await flush();
   assert.equal(frames.size,1);const stale=[...frames.values()][0];
   now=55;frames.clear();stale(now);assert.equal(frames.size,1);
   const requests=h.calls.length;
@@ -1501,7 +1501,7 @@ for (const action of ['pause','reset']) test(`controller ${action} cancels the t
   assert.equal(frames.size,0,'stop the visual turn immediately, not after the HTTP reply');
   const length=h.ctxCalls.length;stale(220);assert.equal(h.ctxCalls.length,length,'a cancelled frame cannot paint');
   finish.resolve(reply(action==='reset'?snapshot({scene_id:2}):{...moved,mode:'paused'}));
-  await promise;assert.equal(frames.size,0);
+  await promise;await moving;assert.equal(frames.size,0);
   assert.equal(h.calls.filter(([path])=>path==='/api/'+action).length,1);
 });
 
@@ -1539,9 +1539,9 @@ for(const manualMode of ['idle','paused']) test(`explicit manual driving from ${
   const first=snapshot({mode:manualMode,robot:[1,1],trail:[[1,2],[1,1]]});
   const moved=snapshot({mode:manualMode,robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
   const h=setup(async path=>reply(path==='/api/move'?moved:first,path!=='/api/state'),{defaultView:view});
-  await h.app.refresh();await h.app.move('right');
+  await h.app.refresh();const moving=h.app.move('right');await flush();
   assert.equal(frames.size,1);assert.equal(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1],0);
-  const finish=[...frames.values()][0];frames.clear();finish(220);
+  const finish=[...frames.values()][0];frames.clear();finish(380);await moving;
   assert.equal(frames.size,0);assert.equal(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1],Math.PI/2);
 });
 
@@ -1563,4 +1563,70 @@ test('failed pause recovery also settles an in-flight idle move instead of resta
   assert.equal(frames.size,0,'recovery GET after an explicit pause must also snap the visual state');
   assert.equal(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1],Math.PI/2);
   assert.equal(reads,2);assert.equal(h.timers.size,0);
+});
+
+
+function motionClock() {
+  let now=0,id=0;const frames=new Map();
+  return {frames,view:{performance:{now:()=>now},matchMedia:()=>({matches:false,addEventListener(){}}),
+    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame(id){frames.delete(id);}},
+    frame(t){now=t;const callbacks=[...frames.values()];frames.clear();callbacks.forEach(fn=>fn(t));}};
+}
+
+test('4x automatic control waits for turn and translation before scheduling another step',async()=>{
+  const clock=motionClock();let steps=0;
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]],patrol:patrol()});
+  const h=setup(async path=>{
+    if(path==='/api/step')steps++;
+    const value=steps?snapshot({mode:'running',robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1,patrol:patrol()}):
+      {...first,mode:path==='/api/start'?'running':'idle'};
+    return reply(value,path!=='/api/state');
+  },{defaultView:clock.view});
+  await h.app.refresh();h.app.setSpeed('4');await h.app.start();await h.tick(100);
+  assert.equal(steps,1);assert.equal(h.timers.size,0,'do not dispatch a new timer while the previous move is animating');
+  clock.frame(220);await flush();assert.equal(h.timers.size,0,'translation still has to finish');
+  clock.frame(380);await flush();assert.deepEqual([...h.timers.values()].map(t=>t.ms),[100]);
+  await h.app.pause();
+});
+
+test('manual input remains serial until the confirmed movement animation finishes',async()=>{
+  const clock=motionClock();
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const moved=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>reply(path==='/api/move'?moved:first,path!=='/api/state'),{defaultView:clock.view});
+  await h.app.refresh();let complete=false;
+  const move=h.app.move('right').then(()=>{complete=true;});await flush();
+  assert.equal(complete,false);assert.equal(await h.app.move('down'),false);
+  clock.frame(220);await flush();assert.equal(complete,false);
+  clock.frame(380);await move;await flush();assert.equal(complete,true);
+});
+
+
+test('a failed animation frame releases the movement queue and reconciles true state',async()=>{
+  const clock=motionClock();let moved=false;
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const next=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{if(path==='/api/move')moved=true;return reply(moved?next:first,path!=='/api/state');},{defaultView:clock.view});
+  await h.app.refresh();let settled=false;const moving=h.app.move('right').then(value=>{settled=true;return value;});await flush();
+  const push=h.ctxCalls.push.bind(h.ctxCalls);let fail=true;
+  h.ctxCalls.push=(...calls)=>{if(fail&&calls[0][0]==='clearRect'){fail=false;throw Error('canvas unavailable');}return push(...calls);};
+  assert.doesNotThrow(()=>clock.frame(110));await flush();
+  assert.equal(settled,true);assert.equal(await moving,false);assert.equal(clock.frames.size,0);
+  assert.equal(h.doc.getElementById('manualControls').disabled,false);
+  assert.equal(h.calls.filter(([path])=>path==='/api/state').length,2);
+  assert.equal(h.calls.filter(([path])=>path==='/api/move').length,1,'never retry the confirmed mutation');
+});
+
+test('lost movement response recovery snaps to truth before manual controls are released',async()=>{
+  const clock=motionClock();let reads=0;
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const next=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{
+    if(path==='/api/move')throw Error('response lost');
+    return reply(++reads===1?first:next,false);
+  },{defaultView:clock.view});
+  await h.app.refresh();assert.equal(await h.app.move('right'),false);await flush();
+  assert.equal(clock.frames.size,0,'error recovery must not leave an unawaited movement animation');
+  assert.deepEqual(h.ctxCalls.filter(c=>c[0]==='translate').at(-1).slice(1),[100,60]);
+  assert.equal(h.doc.getElementById('manualControls').disabled,false);
 });
