@@ -31,7 +31,10 @@ jobs:
         run: python -B -m unittest discover -s tests -v
 
       - name: Node tests
-        run: node --test tests/test_app.cjs static/app.test.cjs tests/test_assistant.cjs
+        run: |
+          node --test tests/test_app.cjs static/app.test.cjs tests/test_assistant.cjs static/monochrome.test.cjs static/vehicle.test.cjs
+          node static/theme-ui.test.cjs
+          node static/theme-motion.test.cjs
 
       - name: Whitespace check
         run: git diff --check

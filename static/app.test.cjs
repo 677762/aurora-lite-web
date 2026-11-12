@@ -23,7 +23,7 @@ const patrol = (patch = {}) => ({config: {mode:'cycle', rounds:3, fire_rule:'per
 function setup(fetchApi, options = {}) {
   const ids = new Map(), keys = {}, timers = new Map(); let seq = 0;
   const ctxCalls = [];
-  const ctx = new Proxy({}, { get: (_, key) => key === 'fail' ? undefined : (...args) => ctxCalls.push([key, ...args]) });
+  const ctx = new Proxy({}, { get: (_, key) => key === 'fail' ? undefined : (...args) => ctxCalls.push([key, ...args]), set: (_, key, value) => {ctxCalls.push(['set',key,value]);return true;} });
   const element = (tag = 'div') => ({ tag, textContent: '', disabled: false, dataset: {}, hidden: false,
     children: [], attrs: {}, clientLeft: 1, clientTop: 1, clientWidth: 360, clientHeight: 240, offsetWidth: 362, offsetHeight: 242,
     setAttribute(key, value) { this.attrs[key] = value; },
@@ -32,7 +32,7 @@ function setup(fetchApi, options = {}) {
     addEventListener(type, fn) { this[type] = fn; }, getContext: () => ctx,
     append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
   const dirs = ['up', 'left', 'down', 'right'].map(dir => ({ ...element(), dataset: { dir } }));
-  const doc = { getElementById(id) { if (!ids.has(id)) ids.set(id, element()); return ids.get(id); },
+  const doc = { defaultView: options.defaultView, hidden: false, getElementById(id) { if (!ids.has(id)) ids.set(id, element()); return ids.get(id); },
     createElement: element, querySelectorAll: () => dirs, addEventListener(type, fn) { keys[type] = fn; } };
   const calls = [];
   const app = createController(doc, (path, options) => { calls.push([path, options]); return fetchApi(path, options); }, {
@@ -493,7 +493,7 @@ for (const badPNG of ['throw', 'data:,', 'data:image/jpeg;base64,TEST']) {
     h.doc.createElement = tag => {
       const item = original(tag);
       if (tag === 'canvas') {
-        item.getContext = () => new Proxy({}, { get: (_, key) => key === 'arc'
+        item.getContext = () => new Proxy({}, { get: (_, key) => key === 'translate'
           ? (x, y) => robotPositions.push([x, y]) : () => {} });
         item.toDataURL = () => { captures++; if (failing) {
           if (badPNG === 'throw') throw new Error('PNG encoder failed'); return badPNG;
@@ -512,12 +512,12 @@ for (const badPNG of ['throw', 'data:,', 'data:image/jpeg;base64,TEST']) {
     // A later authoritative response moves the robot; retry must retain the
     // discovery image, rather than photographing the latest display.
     await h.app.move('right'); await flush();
-    assert.deepEqual(robotPositions.at(-1), [340, 66]);
+    assert.deepEqual(robotPositions.at(-1), [340, 60]);
     const old = photos(h)[0]; await retryButton(old).click(); await flush();
     assert.equal(captures, 2); assert.equal(photos(h).length, 1);
     assert.equal(photos(h)[0].children.find(child => child.tag === 'a').href, 'data:image/png;base64,RETRY');
     assert.equal(h.calls.some(([p]) => /photo|ack/.test(p)), false);
-    assert.deepEqual(robotPositions.at(-1), [100, 66]);
+    assert.deepEqual(robotPositions.at(-1), [100, 60]);
   });
 }
 
@@ -1426,4 +1426,207 @@ test('replay entry and exit switch unstarted draft rounds immediately without ch
   h.app.exitReplay();assert.equal(label.textContent,'尚未开始 · 共 10 轮');
   assert.equal(rounds.value,'10');assert.match(h.doc.getElementById('patrolStatus').textContent,/待启动设置/);
   assert.ok(h.calls.every(([path])=>path==='/api/state'));assert.equal(current.patrol.config.rounds,5);
+});
+
+
+test('monochrome status uses draft rounds, invalid input, and single mode without network writes', async () => {
+  const h=setup(async path=>reply(snapshot(),path!=='/api/state')); await h.app.refresh();
+  const el=id=>h.doc.getElementById(id);
+  el('patrolMode').value='cycle'; el('patrolMode').change();
+  for (const n of [1,7,20]) { el('patrolRounds').value=String(n); el('patrolRounds').input();
+    assert.equal(el('roundNumber').textContent,'00'); assert.equal(el('roundTotal').textContent,String(n).padStart(2,'0'));
+    assert.equal(el('roundSegments').children.length,n); assert.ok(el('roundSegments').children.every(c=>c.dataset.phase==='pending'));
+    assert.match(el('taskLabel').textContent,/等待开始/);
+  }
+  for(const n of ['',0,21,'1.5']) {el('patrolRounds').value=String(n);el('patrolRounds').input();assert.equal(el('roundTotal').textContent,'—');assert.equal(el('roundSegments').children.length,0);}
+  el('patrolMode').value='single'; el('patrolMode').change(); assert.equal(el('roundTotal').textContent,'01');assert.equal(el('roundSegments').children.length,1);
+  assert.deepEqual(h.calls.map(c=>c[0]),['/api/state']);
+});
+
+test('monochrome status tracks active, pause, home, finished and reset snapshots', async () => {
+  let value=snapshot({mode:'running',target:'D2',target_kind:'device',patrol:patrol({round_id:2})});
+  const h=setup(async path=>reply(value,path!=='/api/state')); const el=id=>h.doc.getElementById(id);
+  await h.app.refresh(); assert.equal(el('roundNumber').textContent,'02');assert.equal(el('roundTotal').textContent,'03');
+  assert.deepEqual(el('roundSegments').children.map(c=>c.dataset.phase),['complete','current','pending']);
+  assert.equal(el('taskLabel').textContent,el('target').textContent);assert.match(el('taskLabel').textContent,/D2/);
+  value=snapshot({mode:'paused',target:'D3',target_kind:'device',patrol:patrol({round_id:2})}); await h.app.pause();
+  assert.equal(el('mode').textContent,'已暂停'); assert.equal(el('roundNumber').textContent,'02'); assert.match(el('taskLabel').textContent,/D3/);
+  value=snapshot({mode:'running',target:'START',target_kind:'home',patrol:patrol({round_id:3})});await h.app.refresh();assert.match(el('taskLabel').textContent,/初始位置/);
+  value=snapshot({mode:'complete',patrol:patrol({round_id:3,phase:'finished'})});await h.app.refresh();assert.equal(el('roundNumber').textContent,'03');assert.ok(el('roundSegments').children.every(c=>c.dataset.phase==='complete'));assert.match(el('taskLabel').textContent,/全部轮次已完成/);
+  value=snapshot({scene_id:2,patrol:patrol({round_id:0,phase:'ready'})});await h.app.reset();assert.equal(el('roundNumber').textContent,'00');assert.equal(el('roundTotal').textContent,'03');assert.ok(el('roundSegments').children.every(c=>c.dataset.phase==='pending'));
+});
+
+test('monochrome status clears misleading current progress after a failed read', async () => {
+  let bad=false; const h=setup(async path=>{if(bad)throw Error('offline');return reply(snapshot({mode:'running',target:'D2',target_kind:'device',patrol:patrol()}),path!=='/api/state');});
+  await h.app.refresh();bad=true;await h.app.refresh();const el=id=>h.doc.getElementById(id);
+  assert.equal(el('roundNumber').textContent,'—');assert.equal(el('roundTotal').textContent,'—');assert.equal(el('roundSegments').children.length,0);assert.match(el('taskLabel').textContent,/待刷新|未知/);
+});
+
+test('theme repaint uses the same snapshot and does not send control requests', async () => {
+  const h=setup(async path=>reply(snapshot({mode:'paused',patrol:patrol()}),path!=='/api/state'));await h.app.refresh();
+  const count=h.calls.length;assert.equal(typeof h.keys['aurora-theme-change'],'function');
+  for(let n=0;n<25;n++)h.keys['aurora-theme-change']();
+  assert.equal(h.calls.length,count);assert.equal(h.timers.size,0);assert.equal(h.doc.getElementById('mode').textContent,'已暂停');
+});
+
+
+test('replay marker remains distinct throughout theme changes without changing replay state', async()=>{
+ const motion=require('./app.js').themeMotion; const h=setup(async path=>reply(snapshot({mode:'paused',trail:[[1,1],[2,1]],patrol:patrol()}),path!=='/api/state'));
+ await h.app.refresh(); h.app.playReplay();h.app.seekReplay('1');const requests=h.calls.length;const previous=global.window;
+ try{for(let i=0;i<=100;i++){const palette=motion.paletteAt(i/100);global.window={AuroraThemePalette:palette};h.keys['aurora-theme-change']();
+  const ink=h.ctxCalls.findLast(c=>c[0]==='set'&&c[1]==='strokeStyle')[2],alpha=h.ctxCalls.findLast(c=>c[0]==='set'&&c[1]==='globalAlpha')[2];
+  const rgb=h=>h.slice(1).match(/../g).map(v=>parseInt(v,16));const [a,b]=[rgb(ink),rgb(palette.map)];const composite='#'+a.map((v,n)=>Math.round(v*alpha+b[n]*(1-alpha)).toString(16).padStart(2,'0')).join('');
+  assert.ok(motion.contrast(composite,palette.map)>=3,'replay marker contrast at '+i/100);assert.equal(h.doc.getElementById('replaySeek').value,'1');
+ }assert.equal(h.calls.length,requests);}finally{global.window=previous;h.app.exitReplay();}
+});
+
+for (const action of ['pause','reset']) test(`controller ${action} cancels the turn before awaiting its backend response`,async()=>{
+  let now=0,id=0;
+  const frames=new Map();
+  const view={performance:{now:()=>now},matchMedia:()=>({matches:false,addEventListener(){}}),
+    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame(id){frames.delete(id);}};
+  const finish=deferred();
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const moved=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{
+    if(path==='/api/'+action)return finish.promise;
+    return reply(path==='/api/move'?moved:first,path!=='/api/state');
+  },{defaultView:view});
+  await h.app.refresh();const moving=h.app.move('right');await flush();
+  assert.equal(frames.size,1);const stale=[...frames.values()][0];
+  now=55;frames.clear();stale(now);assert.equal(frames.size,1);
+  const requests=h.calls.length;
+  h.keys['aurora-theme-change']();assert.equal(h.calls.length,requests);
+  const promise=h.app[action]();
+  assert.equal(frames.size,0,'stop the visual turn immediately, not after the HTTP reply');
+  const length=h.ctxCalls.length;stale(220);assert.equal(h.ctxCalls.length,length,'a cancelled frame cannot paint');
+  finish.resolve(reply(action==='reset'?snapshot({scene_id:2}):{...moved,mode:'paused'}));
+  await promise;await moving;assert.equal(frames.size,0);
+  assert.equal(h.calls.filter(([path])=>path==='/api/'+action).length,1);
+});
+
+for(const [operation, initialMode] of [['step','idle'],['move','paused'],['move','idle']]) test(`pause response carrying an in-flight ${operation} from ${initialMode} does not restart car rotation`,async()=>{
+  let id=0;
+  const frames=new Map();
+  const view={performance:{now:()=>0},matchMedia:()=>({matches:false,addEventListener(){}}),
+    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame(id){frames.delete(id);}};
+  const pendingMove=deferred();
+  const first=snapshot({mode:initialMode,robot:[1,1],trail:[[1,2],[1,1]]});
+  const moved=snapshot({mode:operation==='move'?initialMode:'running',robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{
+    if(path==='/api/'+operation)return pendingMove.promise;
+    if(path==='/api/pause')return reply({...moved,mode:operation==='step'?'paused':initialMode});
+    return reply({...first,mode:path==='/api/start'?'running':first.mode},path!=='/api/state');
+  },{defaultView:view});
+  await h.app.refresh();
+  let moving;
+  if(operation==='step'){await h.app.start();await h.tick();}
+  else {moving=h.app.move('right');await flush();}
+  assert.equal(h.calls.at(-1)[0],'/api/'+operation);
+  const paused=h.app.pause();pendingMove.resolve(reply(moved));
+  if(moving)await moving;await paused;await flush();
+  assert.equal(frames.size,0,'the authoritative pause reply must not start a fresh animation');
+  assert.ok(Math.abs(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1]-Math.PI/2)<1e-8);
+  assert.equal(h.timers.size,0);
+  assert.equal(h.calls.filter(([path])=>path==='/api/pause').length,1);
+});
+
+for(const manualMode of ['idle','paused']) test(`explicit manual driving from ${manualMode} still animates the requested turn`,async()=>{
+  let id=0;
+  const frames=new Map();
+  const view={performance:{now:()=>0},matchMedia:()=>({matches:false,addEventListener(){}}),
+    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame(id){frames.delete(id);}};
+  const first=snapshot({mode:manualMode,robot:[1,1],trail:[[1,2],[1,1]]});
+  const moved=snapshot({mode:manualMode,robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>reply(path==='/api/move'?moved:first,path!=='/api/state'),{defaultView:view});
+  await h.app.refresh();const moving=h.app.move('right');await flush();
+  assert.equal(frames.size,1);assert.equal(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1],0);
+  const finish=[...frames.values()][0];frames.clear();finish(380);await moving;
+  assert.equal(frames.size,0);assert.equal(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1],Math.PI/2);
+});
+
+test('failed pause recovery also settles an in-flight idle move instead of restarting rotation',async()=>{
+  let id=0,reads=0;
+  const frames=new Map();
+  const view={performance:{now:()=>0},matchMedia:()=>({matches:false,addEventListener(){}}),
+    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame(id){frames.delete(id);}};
+  const pending=deferred();
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const moved=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{
+    if(path==='/api/move')return pending.promise;
+    if(path==='/api/pause')return {ok:false,status:503,json:async()=>({ok:false,message:'pause failed'})};
+    return reply(++reads===1?first:moved,false);
+  },{defaultView:view});
+  await h.app.refresh();const moving=h.app.move('right');await flush();
+  const paused=h.app.pause();pending.resolve(reply(moved));await moving;await paused;await flush();
+  assert.equal(frames.size,0,'recovery GET after an explicit pause must also snap the visual state');
+  assert.equal(h.ctxCalls.filter(c=>c[0]==='rotate').at(-1)[1],Math.PI/2);
+  assert.equal(reads,2);assert.equal(h.timers.size,0);
+});
+
+
+function motionClock() {
+  let now=0,id=0;const frames=new Map();
+  return {frames,view:{performance:{now:()=>now},matchMedia:()=>({matches:false,addEventListener(){}}),
+    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame(id){frames.delete(id);}},
+    frame(t){now=t;const callbacks=[...frames.values()];frames.clear();callbacks.forEach(fn=>fn(t));}};
+}
+
+test('4x automatic control waits for turn and translation before scheduling another step',async()=>{
+  const clock=motionClock();let steps=0;
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]],patrol:patrol()});
+  const h=setup(async path=>{
+    if(path==='/api/step')steps++;
+    const value=steps?snapshot({mode:'running',robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1,patrol:patrol()}):
+      {...first,mode:path==='/api/start'?'running':'idle'};
+    return reply(value,path!=='/api/state');
+  },{defaultView:clock.view});
+  await h.app.refresh();h.app.setSpeed('4');await h.app.start();await h.tick(100);
+  assert.equal(steps,1);assert.equal(h.timers.size,0,'do not dispatch a new timer while the previous move is animating');
+  clock.frame(220);await flush();assert.equal(h.timers.size,0,'translation still has to finish');
+  clock.frame(380);await flush();assert.deepEqual([...h.timers.values()].map(t=>t.ms),[100]);
+  await h.app.pause();
+});
+
+test('manual input remains serial until the confirmed movement animation finishes',async()=>{
+  const clock=motionClock();
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const moved=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>reply(path==='/api/move'?moved:first,path!=='/api/state'),{defaultView:clock.view});
+  await h.app.refresh();let complete=false;
+  const move=h.app.move('right').then(()=>{complete=true;});await flush();
+  assert.equal(complete,false);assert.equal(await h.app.move('down'),false);
+  clock.frame(220);await flush();assert.equal(complete,false);
+  clock.frame(380);await move;await flush();assert.equal(complete,true);
+});
+
+
+test('a failed animation frame releases the movement queue and reconciles true state',async()=>{
+  const clock=motionClock();let moved=false;
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const next=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{if(path==='/api/move')moved=true;return reply(moved?next:first,path!=='/api/state');},{defaultView:clock.view});
+  await h.app.refresh();let settled=false;const moving=h.app.move('right').then(value=>{settled=true;return value;});await flush();
+  const push=h.ctxCalls.push.bind(h.ctxCalls);let fail=true;
+  h.ctxCalls.push=(...calls)=>{if(fail&&calls[0][0]==='clearRect'){fail=false;throw Error('canvas unavailable');}return push(...calls);};
+  assert.doesNotThrow(()=>clock.frame(110));await flush();
+  assert.equal(settled,true);assert.equal(await moving,false);assert.equal(clock.frames.size,0);
+  assert.equal(h.doc.getElementById('manualControls').disabled,false);
+  assert.equal(h.calls.filter(([path])=>path==='/api/state').length,2);
+  assert.equal(h.calls.filter(([path])=>path==='/api/move').length,1,'never retry the confirmed mutation');
+});
+
+test('lost movement response recovery snaps to truth before manual controls are released',async()=>{
+  const clock=motionClock();let reads=0;
+  const first=snapshot({robot:[1,1],trail:[[1,2],[1,1]]});
+  const next=snapshot({robot:[2,1],trail:[[1,2],[1,1],[2,1]],steps:1});
+  const h=setup(async path=>{
+    if(path==='/api/move')throw Error('response lost');
+    return reply(++reads===1?first:next,false);
+  },{defaultView:clock.view});
+  await h.app.refresh();assert.equal(await h.app.move('right'),false);await flush();
+  assert.equal(clock.frames.size,0,'error recovery must not leave an unawaited movement animation');
+  assert.deepEqual(h.ctxCalls.filter(c=>c[0]==='translate').at(-1).slice(1),[100,60]);
+  assert.equal(h.doc.getElementById('manualControls').disabled,false);
 });
