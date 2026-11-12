@@ -1,5 +1,5 @@
 #assistantCard { border-color: var(--accent); }
 #assistantCard .assistant-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
-#assistantQuestion { box-sizing: border-box; width: 100%; min-height: 70px; resize: vertical; padding: 12px; color: inherit; background: var(--surface-inset); border: 1px solid var(--border); border-radius: 8px; font: inherit; }
+#assistantQuestion { box-sizing: border-box; width: 100%; min-height: 70px; resize: vertical; padding: 12px; color: var(--soft-text); background: var(--surface-inset); border: 1px solid var(--border); border-radius: 8px; font: inherit; }
 #assistantAnswer { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow-y: auto; line-height: 1.7; padding: 12px; background: var(--surface-inset); border-radius: 8px; }
 #assistantSource { font-size: 13px; color: var(--text-muted); }

@@ -50,7 +50,7 @@ test('draws server coordinates and path without changing the input', () => {
   const before = JSON.stringify(value), ctx = context(); drawMap(ctx, value);
   assert.equal(JSON.stringify(value), before);
   assert.ok(ctx.calls.some(call => JSON.stringify(call) === JSON.stringify(['fillRect', 322, 82, 36, 36])));
-  assert.ok(ctx.calls.some(call => call[0] === 'arc' && call[1] === 140 && call[2] === 106));
+  assert.ok(ctx.calls.some(call => call[0] === 'translate' && call[1] === 140 && call[2] === 106));
   assert.ok(ctx.calls.some(call => call[0] === 'lineTo' && call[1] === 180 && call[2] === 100));
   assert.ok(ctx.calls.some(call => call[0] === 'fillText' && call[1] === 'D1' && call[3] === 89));
   assert.equal(ctx.calls.at(-1)[0], 'restore');
