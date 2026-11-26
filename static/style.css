@@ -636,7 +636,7 @@ button svg {pointer-events:none}
 .moon circle {opacity:calc(1 - var(--dot-progress));transform:scale(calc(1 - var(--dot-progress)*.26))}
 .sun circle {opacity:var(--dot-progress);transform:scale(calc(.74 + var(--dot-progress)*.26))}
 .theme-switch.is-grabbed,.theme-switch.is-grabbed .theme-thumb {cursor:grabbing}
-.theme-particles {position:absolute;inset:0;transform:translateX(var(--drag-offset));pointer-events:none;z-index:3;overflow:visible}
+.theme-particles {position:absolute;left:0;top:0;width:calc(var(--thumb-size) + 8px);height:100%;transform:translateX(var(--drag-offset));pointer-events:none;z-index:3;overflow:visible}
 .particle {position:absolute;left:calc(4px + var(--thumb-size)/2);top:26px;width:2px;height:2px;border-radius:50%;background:var(--switch-glow);box-shadow:0 0 3px var(--switch-glow);animation:scatter .44s cubic-bezier(.18,.72,.28,1) both}
 @keyframes scatter {0%{transform:translate(0,0) scale(.6);opacity:0}18%{opacity:.65}100%{transform:translate(var(--dx),var(--dy)) scale(.15);opacity:0}}
 
