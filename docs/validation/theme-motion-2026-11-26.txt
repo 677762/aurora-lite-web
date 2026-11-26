@@ -1,0 +1,18 @@
+PASS spring visibly overshoots once, returns, and settles without easing away the bounce
+PASS spring agrees at common 30, 60, and 120 Hz sample times
+PASS spring consumes long frame gaps and remains finite for extreme release input
+PASS changing spring targets mid-flight does not reset position or add energy
+PASS release chooses midpoint for slow drag but supports a deliberate bounded flick
+PASS rubber offset is direct within the rail, smooth at its ends, and bounded outside
+PASS inverse rubber rebases display coordinates without a second-resistance jump
+PASS inverse rubber bounds exact asymptotes and extreme input to safe finite model positions
+PASS shape responds to motion and impact but rests exactly and never becomes a giant wobble
+PASS palette keeps endpoint surface colors and emits only CSS-name/hex pairs
+PASS surfaces change throughout the drag without a polarity or midpoint color jump
+PASS scoped text stays at least 4.5:1 on every specified surface throughout dragging
+PASS important outlines, route, car, focus and glass symbols remain distinguishable
+PASS compliant original endpoint inks are preserved rather than needlessly recolored
+PASS color helpers use WCAG contrast and clamped color interpolation
+PASS browser script exports the same pure functions without DOM or timer access
+
+16 passed, 0 failed. Pure numerical checks only; no browser, pixels or perceived-motion verification.

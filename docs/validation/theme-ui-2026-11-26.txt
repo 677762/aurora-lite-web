@@ -1,0 +1,39 @@
+PASS soft daylight surfaces are below paper-white luminance
+PASS dark text and control contrast
+PASS light text and control contrast
+PASS rapid toggles bound particles and clean them up
+PASS reduced motion prevents new particles
+PASS enabling reduced motion clears an in-flight particle burst
+PASS glass switch has symmetric stops at desktop/tablet/mobile widths
+PASS drag follows pointer and commits light without a duplicate click toggle
+PASS dragging beyond either rail end has bounded resistance
+PASS short drag snaps back and small hand movement remains a click
+PASS pointer cancellation, lost capture, Escape, blur and resize restore original state
+PASS track clicks and keyboard activation work without dragging the thumb
+PASS secondary pointers and other mouse buttons cannot seize a drag
+PASS drag remains direct with reduced motion and emits no particles
+PASS pointer capture failure leaves a usable click switch
+PASS keyboard activation during a drag cannot be undone by its later pointer click
+PASS midpoint snapping uses actual desktop/tablet/mobile track geometry
+PASS a drag interrupted after starting in light returns to light
+PASS grabbing an in-flight thumb freezes its actual position before the drag threshold
+PASS moving keyboard focus away cancels an active captured drag
+PASS click travels through a bounded elastic overshoot and then releases its frame loop
+PASS drag colors follow intermediate position and cancellation restores clean endpoint tokens
+PASS recent release momentum can finish a deliberate flick before the midpoint
+PASS holding after a short fast movement does not preserve stale flick velocity
+PASS reduced motion immediately ends spring, deformation and intermediate colors
+PASS frame rendering never reads geometry and keeps only one queued animation
+PASS hidden pages and long frame gaps cannot leave spring work running
+PASS reduced-motion dragging uses hard endpoints with no elastic overpull
+PASS drag palette follows literal quarter and midpoint colors in either direction
+PASS retargeting a spring preserves position and existing momentum
+PASS paused velocity cannot be revived by a one-pixel correction in either direction
+PASS catching an overshooting lens does not apply rail resistance twice
+PASS releasing an overpulled lens has no zero-time position jump
+PASS forced-color rail dimensions agree with the resting endpoint
+PASS connection status uses ink paired with its actual inset surface through all theme values
+PASS AI input loaded after shared styles uses an explicit inset text token
+PASS photo captions explicitly inherit inset surface ink rather than panel ink
+PASS panel legacy muted aliases are rebound locally and overview inherits panel ink
+38 passed, 0 failed. DOM doubles, not a browser or visual acceptance.

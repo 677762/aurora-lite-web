@@ -163,7 +163,15 @@ GitHub Actions 配置了自动测试、Docker 构建、容器 HTTP 冒烟和 Com
 
 ## 成果展示
 
-项目实际运行截图及演示材料待补充。
+以下图片来自当前项目的实际浏览器运行与下载结果。
+
+![深色巡检工作台，1440px 桌面](docs/assets/workbench-dark-1440.png)
+
+![单轮巡检完成，四个设备已检查并返回起点](docs/assets/patrol-completed-1440.png)
+
+![模拟火情与设备故障生成的现场照片](docs/assets/fire-and-fault-photos.png)
+
+浅色界面见 [1024px 桌面截图](docs/assets/workbench-light-1024.png)，下载的原始仿真图见 [火情 PNG](docs/assets/fire-evidence.png)。本次实际操作与测试结果见 [验收记录](docs/validation/2026-11-26.md)。
 
 ## 项目文档
 
@@ -174,3 +182,5 @@ GitHub Actions 配置了自动测试、Docker 构建、容器 HTTP 冒烟和 Com
 | [API 与业务规则](https://github.com/677762/aurora-lite-web/blob/main/docs/API_CONTRACT.md) | 接口字段、状态约定与巡检规则 |
 | [本地启动说明](https://github.com/677762/aurora-lite-web/blob/main/LOCAL_LAUNCH.md) | 基础巡检与 AI 扩展的启动方式 |
 | [本地 AI 配置说明](https://github.com/677762/aurora-lite-web/blob/main/AI_EXPERIMENT.md) | 模型准备、推理服务启动与 AI 扩展用法 |
+| [结课提交清单](docs/SUBMISSION_CHECKLIST.md) | 提交材料、完成证据与待办事项 |
+| [部署报名准备](docs/DEPLOYMENT_REGISTRATION.md) | 镜像发布方案、报名正文与公网验收步骤 |
