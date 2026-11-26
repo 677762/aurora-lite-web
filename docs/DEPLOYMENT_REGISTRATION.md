@@ -20,7 +20,7 @@
 
 ## 镜像发布方案
 
-已准备 [手动发布工作流草案](deployment/publish-ghcr.yml)。经本阶段授权后，将其放到 `.github/workflows/publish-ghcr.yml`，通过项目分支与 PR 集成，再手动触发。
+已配置 [手动发布工作流](../.github/workflows/publish-ghcr.yml)。通过项目分支与 PR 集成，并确认所选 `main` 提交的 CI 通过后，在 Actions 中手动触发 `Publish inspection image`。
 
 工作流使用 GitHub 自带 `GITHUB_TOKEN`，仅申请 `contents: read` 与 `packages: write`，不需要在公开材料中填写账号令牌。它先构建 `linux/amd64` 镜像并完成容器 HTTP 冒烟，再推送以完整源码 SHA 命名的标签，将实际的 `镜像@sha256:摘要` 写入运行摘要。
 

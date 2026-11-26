@@ -1,4 +1,4 @@
-# 草案：经阶段授权后放入 .github/workflows/publish-ghcr.yml，再手动触发。
+# 手动发布基础巡检镜像；选择已通过 CI 的 main 提交运行。
 name: Publish inspection image
 
 on:
