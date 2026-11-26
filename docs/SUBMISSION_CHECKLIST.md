@@ -9,7 +9,7 @@
 | Web 界面、后端 API、二维地图、手动控制与状态反馈 | 已实现并完成本次测试和浏览器操作验证 | [README](../README.md)、[验收记录](validation/2026-11-26.md) |
 | Git 版本管理与基础 CI | README、验收材料及发布工作流均已通过 CI 并合并 | [发布源码的 main CI](https://github.com/677762/aurora-lite-web/actions/runs/45832009272) |
 | Docker 部署 | `linux/amd64` 镜像已公开发布，匿名按摘要拉取、容器冒烟及浏览器操作通过 | [公开镜像验收](validation/2026-11-26.md#公开镜像验收)、[部署报名记录](DEPLOYMENT_REGISTRATION.md) |
-| 可访问的代码仓库 | 仓库已存在且当前为私有；需确认评审账号能够访问 | [项目仓库](https://github.com/677762/aurora-lite-web) |
+| 代码仓库链接 | 已提供，仓库当前私有；本次部署通知未要求公开源码或邀请指定评审账号 | [项目仓库](https://github.com/677762/aurora-lite-web) |
 | README 与运行说明 | 已有 | [README](../README.md)、[本地启动](../LOCAL_LAUNCH.md) |
 | 架构图 | 已有 Mermaid 图与文本备选 | [架构说明](ARCHITECTURE.md) |
 | 成果展示材料 | 本次已生成真实截图及下载 PNG | [README 成果展示](../README.md#成果展示) |
@@ -31,7 +31,7 @@
 - [ ] 收到工作组提供的展示地址并完成公网浏览器验收。
 - [ ] 将验收通过的实际地址写入根 README 的「在线演示」。
 
-报名字段、实际摘要和报名链接已整理在 [部署报名记录](DEPLOYMENT_REGISTRATION.md)。公开镜像不要求同时公开源码仓库；私有源码的评审访问权限需单独确认。
+报名字段、实际摘要和报名链接已整理在 [部署报名记录](DEPLOYMENT_REGISTRATION.md)。本次部署通知要求公开镜像，未要求同时公开源码仓库或邀请指定评审账号；后续若提出源码访问要求，再按实际要求安排。
 
 ## 已核对的课程材料
 
