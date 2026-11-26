@@ -116,17 +116,25 @@ docker compose down
 
 | 项目 | 配置 |
 | --- | --- |
-| 镜像平台 | 发布版本需支持 `linux/amd64` |
-| 公开镜像地址与摘要 | 待补充实际地址与完整 `sha256` 摘要 |
+| 镜像平台 | `linux/amd64` |
+| 公开镜像地址与摘要 | `ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb` |
 | 容器内端口 | `8000` |
 | 需要额外配置的环境变量 | 无 |
 | 首页验证路径 | `/` |
 | 状态接口 | `/api/state` |
 | 数据保存方式 | 服务进程内存 |
 
-发布公开镜像后，使用完整的 `镜像地址@sha256:摘要` 拉取并启动容器，在浏览器中验证首页、地图、机器人控制及核心功能。
+镜像已公开发布，可直接按摘要运行基础巡检服务。
 
-部署报名 PR 提交到 `Yhimhas/patrol-sim:main`，标题使用「部署报名｜组名｜项目名」。每组或个人保留一条报名记录，后续版本在原 PR 更新镜像摘要。收到展示地址并验收通过后，更新本 README 开头的「在线演示」。[部署报名模板](https://github.com/Yhimhas/patrol-sim/blob/main/.github/pull_request_template.md) · [部署与公网验收流程](https://github.com/Yhimhas/patrol-sim/blob/main/docs/05_学员部署操作流程.md)
+```bash
+docker run --rm --platform linux/amd64 -p 127.0.0.1:8080:8000 ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
+```
+
+在浏览器打开 [容器巡检工作台](http://127.0.0.1:8080/)。[公开镜像](https://github.com/677762/aurora-lite-web/pkgs/container/aurora-lite-web) · [镜像发布记录](https://github.com/677762/aurora-lite-web/actions/runs/45832337708)
+
+已完成匿名拉取、按该摘要启动容器及真实浏览器核心功能验收，并提交 [部署报名 PR #4](https://github.com/Yhimhas/patrol-sim/pull/4)。[公开镜像验收记录](docs/validation/2026-11-26.md#公开镜像验收)
+
+报名 PR 保持 Open，后续版本在原 PR 更新镜像摘要。收到工作组提供的展示地址并验收通过后，更新本 README 开头的「在线演示」。[部署与公网验收流程](https://github.com/Yhimhas/patrol-sim/blob/main/docs/05_学员部署操作流程.md)
 
 ## 测试与检查
 
@@ -183,4 +191,4 @@ GitHub Actions 配置了自动测试、Docker 构建、容器 HTTP 冒烟和 Com
 | [本地启动说明](https://github.com/677762/aurora-lite-web/blob/main/LOCAL_LAUNCH.md) | 基础巡检与 AI 扩展的启动方式 |
 | [本地 AI 配置说明](https://github.com/677762/aurora-lite-web/blob/main/AI_EXPERIMENT.md) | 模型准备、推理服务启动与 AI 扩展用法 |
 | [结课提交清单](docs/SUBMISSION_CHECKLIST.md) | 提交材料、完成证据与待办事项 |
-| [部署报名准备](docs/DEPLOYMENT_REGISTRATION.md) | 镜像发布方案、报名正文与公网验收步骤 |
+| [部署报名记录](docs/DEPLOYMENT_REGISTRATION.md) | 公开镜像、实际报名链接与公网验收步骤 |

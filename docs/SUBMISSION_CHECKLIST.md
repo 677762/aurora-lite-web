@@ -7,8 +7,8 @@
 | 要求 | 当前状态 | 材料或证据 |
 | --- | --- | --- |
 | Web 界面、后端 API、二维地图、手动控制与状态反馈 | 已实现并完成本次测试和浏览器操作验证 | [README](../README.md)、[验收记录](validation/2026-11-26.md) |
-| Git 版本管理与基础 CI | 已有；本次补全材料仍在本地分支 | [已合并版本的 CI](https://github.com/677762/aurora-lite-web/actions/runs/45824380204) |
-| Docker 部署 | 本地 `linux/amd64` 镜像构建、容器冒烟及浏览器操作通过；公开发布待完成 | [容器验收](validation/2026-11-26.md#本地容器验收)、[部署报名准备](DEPLOYMENT_REGISTRATION.md) |
+| Git 版本管理与基础 CI | README、验收材料及发布工作流均已通过 CI 并合并 | [发布源码的 main CI](https://github.com/677762/aurora-lite-web/actions/runs/45832009272) |
+| Docker 部署 | `linux/amd64` 镜像已公开发布，匿名按摘要拉取、容器冒烟及浏览器操作通过 | [公开镜像验收](validation/2026-11-26.md#公开镜像验收)、[部署报名记录](DEPLOYMENT_REGISTRATION.md) |
 | 可访问的代码仓库 | 仓库已存在且当前为私有；需确认评审账号能够访问 | [项目仓库](https://github.com/677762/aurora-lite-web) |
 | README 与运行说明 | 已有 | [README](../README.md)、[本地启动](../LOCAL_LAUNCH.md) |
 | 架构图 | 已有 Mermaid 图与文本备选 | [架构说明](ARCHITECTURE.md) |
@@ -23,15 +23,15 @@
 
 下列步骤按顺序完成，不能用源码运行或 CI 镜像冒烟代替按公开摘要进行的本地浏览器验收。
 
-- [ ] 发布可匿名拉取的 `linux/amd64` 公开镜像。
-- [ ] 记录实际完整镜像地址及 `sha256` 摘要。
-- [ ] 在本地按该摘要拉取并启动容器，实际操作首页、地图、小车和核心功能。
-- [ ] 使用课程模板 Fork 的报名分支，向 `Yhimhas/patrol-sim:main` 提交一条部署报名 PR。
-- [ ] 核对机器人检查结果，修改原 PR 中的缺项，保持报名 PR 为 Open。
+- [x] 发布可匿名拉取的 `linux/amd64` 公开镜像。
+- [x] 记录实际完整镜像地址及 `sha256` 摘要。
+- [x] 在本地按该摘要拉取并启动容器，实际操作首页、地图、小车和核心功能。
+- [x] 使用课程模板 Fork 的报名分支，向 `Yhimhas/patrol-sim:main` 提交一条 [部署报名 PR #4](https://github.com/Yhimhas/patrol-sim/pull/4)。
+- [x] [机器人检查通过](https://github.com/Yhimhas/patrol-sim/pull/4#issuecomment-7194040790)，报名 PR 保持 Open。
 - [ ] 收到工作组提供的展示地址并完成公网浏览器验收。
 - [ ] 将验收通过的实际地址写入根 README 的「在线演示」。
 
-报名字段和可用正文已整理在 [部署报名准备](DEPLOYMENT_REGISTRATION.md)。公开镜像不要求同时公开源码仓库；私有源码的评审访问权限需单独确认。
+报名字段、实际摘要和报名链接已整理在 [部署报名记录](DEPLOYMENT_REGISTRATION.md)。公开镜像不要求同时公开源码仓库；私有源码的评审访问权限需单独确认。
 
 ## 已核对的课程材料
 

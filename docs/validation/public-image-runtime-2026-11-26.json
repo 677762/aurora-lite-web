@@ -1,0 +1,23 @@
+{
+  "image_reference": "ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb",
+  "anonymous_pull": true,
+  "image_id": "sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb",
+  "platform": "linux/amd64",
+  "source_revision": "ca69206b4740569eb2ab6d542a5f91480e065b38",
+  "container_user": "10001:10001",
+  "container_python": "Python 3.13.18",
+  "port_binding": {
+    "8000/tcp": [
+      {
+        "HostIp": "127.0.0.1",
+        "HostPort": "18088"
+      }
+    ]
+  },
+  "packed_files_match_git_source_sha256": {
+    "server.py": "da657827cebbc1a445487cc552c42848e0839dd0848c5b43320c4d418783a3e1",
+    "static/index.html": "20fd670ddfbbcd1e482160fd657ecdfce732b06f92f32f54a83e25e5f194f3f4",
+    "static/style.css": "ed355e2cca1c18f068161ebbf30649ff681b1bc79a7f28c8ff686fba4066fe83",
+    "static/app.js": "d03a9ca8066a45568eae64d839ed7c40b1c7f3adaea47440325661f817a36a30"
+  }
+}
