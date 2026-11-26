@@ -1,0 +1,18 @@
+ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb: Pulling from 677762/aurora-lite-web
+6fdf83f70319: Pulling fs layer
+7540f0da8265: Pulling fs layer
+18a5f454535a: Pulling fs layer
+60a1006abbb4: Download complete
+7540f0da8265: Download complete
+7540f0da8265: Pull complete
+18a5f454535a: Download complete
+18a5f454535a: Pull complete
+6fdf83f70319: Download complete
+6fdf83f70319: Pull complete
+Digest: sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
+Status: Downloaded newer image for ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
+ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
+ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb: Pulling from 677762/aurora-lite-web
+Digest: sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
+Status: Image is up to date for ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
+ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb

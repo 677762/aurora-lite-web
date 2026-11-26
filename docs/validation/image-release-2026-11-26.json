@@ -1,0 +1,8 @@
+{
+  "image_reference": "ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb",
+  "source_revision": "ca69206b4740569eb2ab6d542a5f91480e065b38",
+  "platform": "linux/amd64",
+  "publish_run": "https://github.com/677762/aurora-lite-web/actions/runs/45832337708",
+  "publish_status": "success",
+  "ci_main_run": "https://github.com/677762/aurora-lite-web/actions/runs/45832009272"
+}

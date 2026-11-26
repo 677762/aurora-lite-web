@@ -1,6 +1,6 @@
-# Aurora Lite 部署报名准备
+# Aurora Lite 部署报名记录
 
-本文准备结课公网展示需要的镜像发布与报名信息。当前没有填报虚构镜像摘要，也未提交正式报名 PR。
+2026-11-26 已完成公开镜像发布、匿名按摘要拉取及本地容器浏览器验收，已提交 [部署报名 PR #4](https://github.com/Yhimhas/patrol-sim/pull/4)。[机器人检查通过](https://github.com/Yhimhas/patrol-sim/pull/4#issuecomment-7194040790)，报名保持 Open，等待工作组部署并提供展示地址。
 
 ## 已确定的运行信息
 
@@ -10,7 +10,7 @@
 | 项目名称 | Aurora Lite · Web 智能巡检机器人 |
 | 源码仓库 | `https://github.com/677762/aurora-lite-web`，当前私有，评审访问需确认 |
 | 公网展示范围 | 基础二维巡检服务 |
-| 目标镜像名称 | `ghcr.io/677762/aurora-lite-web`，实际发布后才能作为可拉取地址 |
+| 公开镜像 | `ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb` |
 | 平台 | `linux/amd64` |
 | 容器端口 | `8000` |
 | 环境变量名称 | 无 |
@@ -24,23 +24,25 @@
 
 工作流使用 GitHub 自带 `GITHUB_TOKEN`，仅申请 `contents: read` 与 `packages: write`，不需要在公开材料中填写账号令牌。它先构建 `linux/amd64` 镜像并完成容器 HTTP 冒烟，再推送以完整源码 SHA 命名的标签，将实际的 `镜像@sha256:摘要` 写入运行摘要。
 
+本次源码提交为 `ca69206b4740569eb2ab6d542a5f91480e065b38`。[main CI](https://github.com/677762/aurora-lite-web/actions/runs/45832009272) 通过后启动 [镜像发布运行](https://github.com/677762/aurora-lite-web/actions/runs/45832337708)，构建、26 项容器 HTTP 检查与推送全部成功。
+
 GHCR 首次发布的包通常默认私有，需要在包设置中将镜像改为 **Public**，再验证匿名拉取。源码仓库与镜像包的可见性分别管理。[GitHub Container registry 说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 ## 按公开摘要本地验收
 
-发布后将下面的占位值换为工作流实际输出的完整地址。`sha256` 后必须为 64 位十六进制摘要。
+本次包已设为 Public，并使用无登录信息的独立 Docker 配置完成匿名拉取。可用以下实际摘要运行。
 
 ```powershell
-$imageRef = 'ghcr.io/677762/aurora-lite-web@sha256:替换为实际完整摘要'
+$imageRef = 'ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb'
 docker pull --platform linux/amd64 $imageRef
 docker run --rm --platform linux/amd64 -p 127.0.0.1:8080:8000 $imageRef
 ```
 
 在浏览器打开 `http://127.0.0.1:8080/`，实际操作手动控制、单轮巡检、地图障碍、火情取证与回放。保留容器启动命令、镜像摘要和浏览器检查结果。使用独立容器和未占用端口，避免操作其他预览。
 
-本地构建镜像的操作验收可证明打包内容能运行；正式报名还需要对已公开发布的实际摘要重复拉取和验证。
+本次已按上述摘要启动独立容器，HTTP 冒烟 26 项通过；Windows 真实 Chromium 已操作首页、手动控制、暂停继续、四点单轮巡检与返程、回放、障碍等待与恢复、火情及故障、PNG 下载、确认与清除，全部通过。四个运行文件与发布提交的 Git 原始文件 SHA-256 一致。详细证据见 [公开镜像验收](validation/2026-11-26.md#公开镜像验收)。
 
-2026-11-26 已完成本地构建镜像 `aurora-lite-web:submission-37283a6` 的容器 HTTP 冒烟与真实浏览器操作，包括手动控制、巡检、障碍等待、火情 PNG 和回放。详细环境、文件校验与结果见 [本地容器验收](validation/2026-11-26.md#本地容器验收)。该镜像尚未发布，记录中的本地镜像 ID 不能填作公开报名地址。
+此前还完成了本地构建镜像 `aurora-lite-web:submission-37283a6` 的独立验收，见 [本地容器验收](validation/2026-11-26.md#本地容器验收)。该本地镜像未作为报名地址；本次报名使用上表中的实际 GHCR 摘要。
 
 ## 报名来源与 Git 规则
 
@@ -54,9 +56,9 @@ docker run --rm --platform linux/amd64 -p 127.0.0.1:8080:8000 $imageRef
 
 Git 规则与字段均已对照 [项目需求](https://github.com/Yhimhas/patrol-sim/blob/main/docs/01_项目需求.md#培训班部署报名-pr)、[报名模板](https://github.com/Yhimhas/patrol-sim/blob/main/.github/pull_request_template.md) 和 [部署流程](https://github.com/Yhimhas/patrol-sim/blob/main/docs/05_学员部署操作流程.md) 核对。
 
-## PR 正文草案
+## 正式报名
 
-镜像栏完成实际替换并通过对应容器浏览器验收后，再提交以下正文。报名确认应在实际完成后勾选。
+报名来自 [677762/patrol-sim 的 deploy/677762 分支](https://github.com/677762/patrol-sim/tree/deploy/677762)，只新增一份报名说明。报名提交为 `9fccfd4fa1814b25f7efc9917f3fdcf89c9eca62`，Commit 为 `docs: add Aurora Lite deployment registration`。[正式 PR #4](https://github.com/Yhimhas/patrol-sim/pull/4) 已通过机器人检查；以下为核心报名内容。
 
 ```markdown
 ## 结业项目部署报名
@@ -69,7 +71,7 @@ Git 规则与字段均已对照 [项目需求](https://github.com/Yhimhas/patrol
 
 ### 部署信息
 
-- 镜像：待发布后填入 ghcr.io/677762/aurora-lite-web@sha256:完整实际摘要
+- 镜像：ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb
 - 容器端口：8000
 - 环境变量名称：无
 - 验证路径：/
@@ -79,15 +81,15 @@ Git 规则与字段均已对照 [项目需求](https://github.com/Yhimhas/patrol
 - 项目仓库：https://github.com/677762/aurora-lite-web
 - 补充验证接口：/api/state
 - 演示方式：先用方向按钮移动小车，再重置，选择单轮巡检并关闭自动火情，开始后观察四个设备完成检查及返程；可以添加障碍、放置检查点火情，查看 PNG 照片与回放。
-- 运行说明、分工、截图、视频或 CI 链接：项目根 README；docs/DELIVERY_GUIDE.md；docs/validation/2026-11-26.md。正式报名时需确保这些补全材料已推送且评审可访问。
+- 运行说明、分工、截图、视频或 CI 链接：项目根 README；docs/DELIVERY_GUIDE.md；docs/validation/2026-11-26.md。源码仓库当前私有，评审访问需提供权限。
 - 额外容器、依赖服务或其他启动说明：无。基础巡检镜像不包含本地 AI 模型，状态保存在进程内存中。
 
 ## 报名确认
 
-- [ ] 已介绍项目的巡检场景、实际完成的核心功能和访客能体验的操作。
-- [ ] 已用填报的镜像摘要和端口启动项目，在浏览器验证了首页和核心功能。
-- [ ] PR 目标是 Yhimhas/patrol-sim:main，已核对标题、来源分支和 Commit。
-- [ ] 环境变量在公开 PR 中只填写名称，提交中的配置文件使用示例值。
+- [x] 已介绍项目的巡检场景、实际完成的核心功能和访客能体验的操作。
+- [x] 已用填报的镜像摘要和端口启动项目，在浏览器验证了首页和核心功能。
+- [x] PR 目标是 Yhimhas/patrol-sim:main，已核对标题、来源分支和 Commit。
+- [x] 环境变量在公开 PR 中只填写名称，提交中的配置文件使用示例值。
 ```
 
 ## 工作组部署后
