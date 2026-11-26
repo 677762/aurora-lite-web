@@ -8,7 +8,7 @@
 | --- | --- |
 | 作品形式 | 个人作品，GitHub 用户名 `677762` |
 | 项目名称 | Aurora Lite · Web 智能巡检机器人 |
-| 源码仓库 | `https://github.com/677762/aurora-lite-web`，当前私有，评审访问需确认 |
+| 源码仓库 | `https://github.com/677762/aurora-lite-web`，当前私有；后续如需源码访问再安排权限 |
 | 公网展示范围 | 基础二维巡检服务 |
 | 公开镜像 | `ghcr.io/677762/aurora-lite-web@sha256:c2caf040d2bcc862c046ef67b3b8b0da3ef09be4021ac21c83ae5c3d0457afeb` |
 | 平台 | `linux/amd64` |
