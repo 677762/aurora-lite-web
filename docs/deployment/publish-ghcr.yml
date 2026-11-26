@@ -1,0 +1,65 @@
+# 草案：经阶段授权后放入 .github/workflows/publish-ghcr.yml，再手动触发。
+name: Publish inspection image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE_NAME: ghcr.io/677762/aurora-lite-web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build linux amd64 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="${IMAGE_NAME}:sha-${GITHUB_SHA}"
+          docker build --pull --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$image" .
+          test "$(docker image inspect "$image" --format '{{.Os}}/{{.Architecture}}')" = 'linux/amd64'
+
+      - name: Smoke test built container
+        shell: bash
+        run: |
+          set -euo pipefail
+          container='aurora-release-smoke'
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run --detach --name "$container" \
+            -p 127.0.0.1:18000:8000 "${IMAGE_NAME}:sha-${GITHUB_SHA}"
+          if ! NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+            python -B tests/smoke_http.py http://127.0.0.1:18000; then
+            docker logs "$container"
+            exit 1
+          fi
+
+      - name: Publish to GHCR and record digest
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+          image="${IMAGE_NAME}:sha-${GITHUB_SHA}"
+          docker push "$image"
+          reference="$(docker image inspect "$image" --format '{{index .RepoDigests 0}}')"
+          [[ "$reference" =~ @sha256:[0-9a-f]{64}$ ]]
+          {
+            printf '## GHCR 镜像上传结果\n\n'
+            printf '源码版本：`%s`\n\n' "$GITHUB_SHA"
+            printf '平台：`linux/amd64`\n\n'
+            printf '镜像地址：`%s`\n\n' "$reference"
+            printf '首次发布后请将镜像包设为 Public，验证匿名拉取，并按该摘要完成本地浏览器验收后再报名。\n'
+          } >> "$GITHUB_STEP_SUMMARY"

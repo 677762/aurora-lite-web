@@ -1,0 +1,1 @@
+{"checks":["two rounds, return home, one-second rest and automatic departure complete with two independent histories","second tab blocks direct control; explicit pause and start transfer ownership; old callbacks do not move reset scene"],"cycle":{"scene_id":9,"steps":96,"rounds":2,"robot":[1,1]},"rest":{"roundsCompleted":1,"robot":[1,1]}}

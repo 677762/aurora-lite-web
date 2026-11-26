@@ -1,0 +1,34 @@
+{
+  "local_tag": "aurora-lite-web:submission-37283a6",
+  "local_image_id": "sha256:0a63ab65f0921d6b63c82db45a18f594f468c65cb542f118abd85217ec453d06",
+  "platform": "linux/amd64",
+  "container_user": "10001:10001",
+  "container_python": "Python 3.13.18",
+  "container_command": [
+    "python",
+    "-B",
+    "server.py",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8000"
+  ],
+  "port_binding": {
+    "8000/tcp": [
+      {
+        "HostIp": "127.0.0.1",
+        "HostPort": "18088"
+      }
+    ]
+  },
+  "published": false,
+  "repo_digests_local_only": [
+    "aurora-lite-web@sha256:0a63ab65f0921d6b63c82db45a18f594f468c65cb542f118abd85217ec453d06"
+  ],
+  "packed_files_match_workspace_sha256": {
+    "server.py": "d2b66da8123bf9b5fd5947d22fc71f6905b2a3f57693bc71a6f6d37cea19540b",
+    "static/index.html": "fc3cec1231098d32a1597d5310c4e8cd9c3d63f0934206716b98c4282f76639d",
+    "static/style.css": "f756a1ea5e0f6f8c3da60b06984cdaf13608980d05ac5906036f6a10acaee4f2",
+    "static/app.js": "28845097781f30df4063a2ddaf471cf5b792e37a55825fcac47fecf7f60d8689"
+  }
+}
