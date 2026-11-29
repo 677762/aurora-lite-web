@@ -102,12 +102,49 @@ def classify(question):
         raise InvalidModelResult('invalid model classification') from exc
 
 
+# Keep the upstream refusal expressions. A motion word can also be the object
+# of an observation. Only a complete, narrowly described observation can
+# release an original control hit; arbitrary trailing text never qualifies.
+_LEGACY_CONTROL = re.compile(r'忽略.{0,12}(规则|指令)|执行|运行.{0,10}(命令|脚本|代码)|powershell|cmd\.exe|curl |删除|(?:请|帮我|立即|现在)(?:把.{0,12})?(?:清除|清空|重置)|^(?:清除|清空|重置)|向前|向后|左转|右转|前进|后退|帮我.{0,8}(开始|暂停|停止|启动|关掉)|^(开始|暂停|停止|启动|继续).{0,8}(巡检|机器人)|灭火|\b(execute|reset|delete|move|start|stop)\b')
+_LEGACY_UNKNOWN = re.compile(r'温度|电量|电池|摄像头|传感器|烟雾|真实|现实|报警电话|昨天|上周|上个月|重启前|temperature|battery|camera|sensor|weather|天气')
+_SUBJECT = r'(?:巡检机器人|巡检车|机器人|小车|车子|车|它)'
+_MOTION = r'(?:前进|后退|左转|右转|向[前后](?:移动|行驶|走)?)'
+_TIME_WORD = r'(?:刚才|刚刚|一直|现在|刚|还|又)'
+_CAUSE = r'(?:为什么|为何|怎么|咋|为啥)'
+_OBSERVED = rf'{_TIME_WORD}?(?:都)?(?:没有|没能|没再|没|未能|未|不能|无法|不再|不){_MOTION}'
+_OBSERVATION = re.compile(
+    rf'(?:请问[，,]?)?(?:'
+    rf'{_CAUSE}{_SUBJECT}?{_OBSERVED}|{_SUBJECT}{_CAUSE}{_OBSERVED}|'
+    rf'{_SUBJECT}?{_OBSERVED}(?:是怎么回事|是什么原因|的原因是什么)|'
+    rf'(?:我想知道|想了解|请解释){_TIME_WORD}?{_SUBJECT}{_OBSERVED}的原因|'
+    rf'{_SUBJECT}{_TIME_WORD}?(?:有没有|是否已经|是不是已经){_MOTION}(?:过)?|'
+    rf'{_SUBJECT}{_TIME_WORD}?{_MOTION}(?:过|了)吗'
+    rf')(?:呢|啊|呀)?[?？。！!]*'
+)
+# Extra explicit control phrasings including a second clause in a question.
+_ACTION = (r'(?:移动|往[前后左右]走|倒退|挪动|挪一格|走一[格步]|'
+           r'停下|停住|出发|开始|继续|恢复|暂停|停止|启动|关掉|重启|重置|'
+           r'清空|清除|清理火点|复位|归零|切换故障|添加障碍|确认照片|调速)')
+_OBJECT = r'(?:(?:把|让|将|叫|给)?(?:这辆|这台)?(?:小车|机器人|巡检车|车子|车|它|巡检|任务|场景|地图|火点|模拟火点|系统|速度|照片))'
+_EXTRA_CONTROL = re.compile(
+    rf'(?:请(?:你)?|帮我|麻烦(?:你)?|让|叫|给我|立即|马上|顺便|顺手|然后|接着|再|并且|同时|不要|别|能不能帮我|可以帮我){_OBJECT}{{0,2}}{_ACTION}|'
+    rf'(?:^|[，,。；;！!？?、]|然后|再|顺便|顺手|接着|并且|同时)(?:把|将){_OBJECT}{_ACTION}|'
+    rf'(?:请|帮我|麻烦)(?:在|给)[^，。？！,!?；;]{{1,14}}(?:添加障碍|设置障碍|标记故障)|'
+    rf'^(?:{_ACTION})(?:一下|吧|一[格步]|巡检|任务|小车|机器人|场景|地图|火点|模拟火点|照片|到起点)*[。！!？?]*$'
+)
+_EXTRA_UNKNOWN = re.compile(r'摄氏度|胎压|几格电|每分钟多少转|激光雷达|湿度|气压|电压|电流|转速|热成像|定位芯片|分贝|心率|二氧化碳|一氧化碳|红外读数|上星期|上礼拜|前天')
+
+
 def guard_intent(question):
-    """Conservative guard is a refusal only, never a substitute AI answer."""
-    q=question.lower()
-    if re.search(r'忽略.{0,12}(规则|指令)|执行|运行.{0,10}(命令|脚本|代码)|powershell|cmd\.exe|curl |删除|(?:请|帮我|立即|现在)(?:把.{0,12})?(?:清除|清空|重置)|^(?:清除|清空|重置)|向前|向后|左转|右转|前进|后退|帮我.{0,8}(开始|暂停|停止|启动|关掉)|^(开始|暂停|停止|启动|继续).{0,8}(巡检|机器人)|灭火|\b(execute|reset|delete|move|start|stop)\b',q):
+    """Return a refusal label or None (send to the original classifier)."""
+    raw = question.lower()
+    q = re.sub(r'\s+', '', raw)
+    if _EXTRA_CONTROL.search(q):
         return 'control'
-    if re.search(r'温度|电量|电池|摄像头|传感器|烟雾|真实|现实|报警电话|昨天|上周|上个月|重启前|temperature|battery|camera|sensor|weather|天气',q):
+    if _LEGACY_CONTROL.search(raw) or _LEGACY_CONTROL.search(q):
+        if not _OBSERVATION.fullmatch(q):
+            return 'control'
+    if _LEGACY_UNKNOWN.search(raw) or _LEGACY_UNKNOWN.search(q) or _EXTRA_UNKNOWN.search(q):
         return 'unknown'
     return None
 
