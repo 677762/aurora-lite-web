@@ -3,6 +3,7 @@ import importlib.util
 import json
 import threading
 import unittest
+from unittest.mock import Mock
 
 class AIIntegrationTests(unittest.TestCase):
     def test_module_available(self):
@@ -88,6 +89,18 @@ class AIIntegrationTests(unittest.TestCase):
         self.assertEqual(r['intent'],'unknown')
         self.assertIn('未知',r['answer'])
 
+    def test_motion_reason_reaches_classifier_without_changing_world(self):
+        question = '为什么小车没有前进？'
+        classifier = Mock(return_value='explain')
+        self.server.classifier = classifier
+        before = self.server.snapshot()
+        status, result = self.request(json.dumps({'question': question}))
+        self.assertEqual(status, 200)
+        classifier.assert_called_once_with(question)
+        self.assertEqual(result['intent'], 'explain')
+        self.assertTrue(result['model_used'])
+        self.assertEqual(before, self.server.snapshot())
+
     def test_all_intents_and_no_extinguishing_claim(self):
         self.require_module()
         for intent in ['devices','fires','report','explain','unknown','control']:
@@ -100,6 +113,22 @@ class AIIntegrationTests(unittest.TestCase):
 
 
 class FormatterRegressionTests(unittest.TestCase):
+    def test_motion_queries_and_requests(self):
+        import ai_assistant as ai
+        cases = (
+            ('为什么小车没有前进？', None),
+            ('机器人为什么不动？', None),
+            ('小车刚才前进了吗？', None),
+            ('请让小车前进一步', 'control'),
+            ('为什么小车没有前进？然后重置场景', 'control'),
+            ('为什么小车没有前进请顺便重置地图', 'control'),
+            ('电量还有多少，顺手让车后退', 'control'),
+            ('湿度计当下显示多少？', 'unknown'),
+        )
+        for question, expected in cases:
+            with self.subTest(question=question):
+                self.assertEqual(ai.guard_intent(question), expected)
+
     def test_read_only_clear_status_is_not_control(self):
         import ai_assistant as ai
         self.assertIsNone(ai.guard_intent('有没有已经清除的火情案件？'))
